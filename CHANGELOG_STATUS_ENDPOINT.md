@@ -77,16 +77,24 @@ curl http://localhost:8080/status
 **Response:**
 ```json
 {
-  "version": "v1.0.0",
+  "version": "dev",
   "endpoints": [
     {
       "name": "default",
       "has_provider": true,
-      "consumer_count": 2
+      "consumer_count": 2,
+      "provider_resumable": false,
+      "provider_detached": false,
+      "resumable_consumer_count": 0
     }
-  ]
+  ],
+  "total_sessions": 3,
+  "resumable_sessions": 0,
+  "detached_resumable_sessions": 0
 }
 ```
+
+（上例为当时字段；之后新增了恢复相关的 `provider_resumable` / `provider_detached` / `resumable_consumer_count` 与全局会话计数。）
 
 ### Disabled Behavior (default)
 

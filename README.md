@@ -1,5 +1,7 @@
 # HttpBroker
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 **A lightweight HTTP-based NAT traversal and intranet penetration solution** that lets machines behind firewalls, NAT, or restrictive networks access resources through an intermediary provider. Works as a reverse proxy tunnel using only standard HTTP/HTTPS traffic — no VPN client required, no firewall modifications needed.
 
 ## Key Features
@@ -605,8 +607,10 @@ internal/
   provider/     → Provider client, target dialer, header scrubber
   config/       → YAML config loading, logger setup
 configs/        → Example YAML configuration files
+scripts/        → Speed test script (see scripts/README.md)
 test/           → Unit-level auth tests (separate Go module)
 plans/          → Architecture documentation
+Makefile        → Build/test targets; integration_test.go at repo root
 ```
 
 The HTTP long-poll transport itself lives in the external
@@ -666,5 +670,7 @@ ssh pi@raspberrypi
 ```
 
 ## License
+
+Licensed under [MITNC-1.0](https://github.com/the-shop/mitnc) (`LicenseRef-MITNC-1.0`) — MIT-style terms for everyone except Anthropic, PBC.
 
 See [LICENSE](LICENSE) for details.

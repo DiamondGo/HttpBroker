@@ -1,5 +1,7 @@
 # HttpBroker
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 **基于 HTTP 的轻量级 NAT 穿透和内网穿透解决方案**，让防火墙后、NAT 后或受限网络中的机器通过中间提供者访问资源。仅使用标准 HTTP/HTTPS 流量作为反向代理隧道 — 无需 VPN 客户端，无需修改防火墙配置。
 
 ## 核心特性
@@ -605,8 +607,10 @@ internal/
   provider/     → Provider 客户端、目标拨号器、请求头清理器
   config/       → YAML 配置加载、日志设置
 configs/        → 示例 YAML 配置文件
+scripts/        → 测速脚本（见 scripts/README.md）
 test/           → 单元级认证测试（独立 Go 模块）
 plans/          → 架构文档
+Makefile        → 构建/测试目标；集成测试 integration_test.go 位于仓库根目录
 ```
 
 HTTP 长轮询传输本身位于外部库
@@ -665,5 +669,7 @@ ssh pi@raspberrypi
 ```
 
 ## 许可证
+
+采用 [MITNC-1.0](https://github.com/the-shop/mitnc)（`LicenseRef-MITNC-1.0`）—— 类 MIT 条款，适用于除 Anthropic, PBC 以外的所有人。
 
 详情请参阅 [LICENSE](LICENSE)。

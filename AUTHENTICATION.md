@@ -182,16 +182,24 @@ When enabled, `GET /status` returns:
 
 ```json
 {
-  "version": "v1.0.0",
+  "version": "dev",
   "endpoints": [
     {
       "name": "default",
       "has_provider": true,
-      "consumer_count": 2
+      "consumer_count": 2,
+      "provider_resumable": false,
+      "provider_detached": false,
+      "resumable_consumer_count": 0
     }
-  ]
+  ],
+  "total_sessions": 3,
+  "resumable_sessions": 0,
+  "detached_resumable_sessions": 0
 }
 ```
+
+（`version` 为构建注入的版本号，`make build-all` 默认是 `"dev"`；`provider_resumable` / `resumable_consumer_count` 反映是否协商了会话恢复，`provider_detached` / `provider_resume_grace_left` 仅在可恢复 provider 脱离传输时出现。）
 
 ### Security Recommendations
 

@@ -4,7 +4,7 @@
 > described here (`internal/transport`) was later extracted into the external
 > [pollmux](https://github.com/DiamondGo/pollmux) library — see
 > `MIGRATION_POLLMUX.md` for what changed (JSON connect body, 410 for closed
-> sessions, server-driven limits, stream mode, optional WebSocket transport).
+> sessions, server-driven limits, stream mode, optional WebSocket transport, optional resumable sessions).
 > Where this document and the code disagree, the code wins.
 
 ## Overview
@@ -283,38 +283,38 @@ This repository keeps only the application topology: `internal/broker`
 
 ### 2. `internal/broker` - Broker Server (Machine A)
 
-- [`server.go`](internal/broker/server.go) — HTTP server:
+- [`server.go`](../internal/broker/server.go) — HTTP server:
   - `POST /tunnel/connect` — validates role/endpoint, creates session, starts yamux, returns session ID
   - `POST /tunnel/{id}/poll` — poll handler: writes request body to session pipe, reads response from session pipe with timeout
   - `DELETE /tunnel/{id}` — closes session and yamux
   - `GET /status` — lists endpoints and their status
   - Supports both HTTP and HTTPS (TLS config)
 
-- [`endpoint.go`](internal/broker/endpoint.go) — `EndpointRegistry`:
+- [`endpoint.go`](../internal/broker/endpoint.go) — `EndpointRegistry`:
   - `map[string]*Endpoint` protected by `sync.RWMutex`
   - `Endpoint` struct: provider `*Session` + yamux session, consumer `map[string]*Session` + yamux sessions
   - Methods: `RegisterProvider()`, `RegisterConsumer()`, `RemoveSession()`
 
-- [`relay.go`](internal/broker/relay.go) — Stream relay:
+- [`relay.go`](../internal/broker/relay.go) — Stream relay:
   - For each consumer yamux session: goroutine loop calling `session.Accept()`
   - On new stream: read target address, find provider, open stream to provider yamux, write target address, bridge with bidirectional `io.Copy`
   - Handles stream errors and cleanup
 
-- [`middleware.go`](internal/broker/middleware.go) — Auth placeholder:
+- [`middleware.go`](../internal/broker/middleware.go) — Auth placeholder:
   - `Authenticator` interface with `Authenticate(r *http.Request) error`
   - `NoopAuthenticator` implementation (always passes)
   - Wraps HTTP handlers for future token auth
 
 ### 3. `internal/consumer` - Consumer Client (Machine B)
 
-- [`client.go`](internal/consumer/client.go):
+- [`client.go`](../internal/consumer/client.go):
   - Sends `POST /tunnel/connect?role=consumer&endpoint=<name>` to get session ID
   - Creates `HTTPConn` with the session ID
   - Creates yamux client session over `HTTPConn`
   - Configures and starts go-socks5 server with custom dialer
   - Reconnection loop with exponential backoff
 
-- [`dialer.go`](internal/consumer/dialer.go):
+- [`dialer.go`](../internal/consumer/dialer.go):
   - Implements go-socks5's `Dialer` interface
   - `Dial(ctx, network, addr)`:
     - Opens new yamux stream via `session.Open()`
@@ -324,21 +324,21 @@ This repository keeps only the application topology: `internal/broker`
 
 ### 4. `internal/provider` - Provider Client (Machine C)
 
-- [`client.go`](internal/provider/client.go):
+- [`client.go`](../internal/provider/client.go):
   - Sends `POST /tunnel/connect?role=provider&endpoint=<name>` to get session ID
   - Creates `HTTPConn` with the session ID
   - Creates yamux server session over `HTTPConn`
   - Loops: `session.Accept()` → handle in goroutine
   - Reconnection loop with exponential backoff
 
-- [`handler.go`](internal/provider/handler.go):
+- [`handler.go`](../internal/provider/handler.go):
   - Reads length-prefixed target address from stream
   - Dials target `host:port` via `net.DialTimeout`
   - If scrubbing enabled, wraps with `ScrubWriter`
   - Bridges: `io.Copy(targetConn, stream)` and `io.Copy(stream, targetConn)` in two goroutines
   - Closes both when either direction finishes
 
-- [`scrubber.go`](internal/provider/scrubber.go):
+- [`scrubber.go`](../internal/provider/scrubber.go):
   - `ScrubWriter` wraps `io.Writer`
   - On first write, inspects bytes:
     - If starts with HTTP method (GET, POST, etc.): buffer until headers complete, parse, remove proxy headers, flush modified request
@@ -348,7 +348,7 @@ This repository keeps only the application topology: `internal/broker`
 
 ### 5. `internal/config` - Configuration
 
-- [`config.go`](internal/config/config.go):
+- [`config.go`](../internal/config/config.go):
   - `BrokerConfig`, `ConsumerConfig`, `ProviderConfig` structs
   - `LoadConfig(path string, cfg interface{})` using viper
   - CLI flag binding using cobra

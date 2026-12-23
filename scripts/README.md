@@ -177,7 +177,7 @@ lsof -i :10800
 ### Slow speeds or timeouts
 **Possible causes**:
 - Network congestion
-- Long `poll_timeout` setting (default: 45s in broker config)
+- Long `poll_timeout` setting (default: 30s in `configs/broker.yaml`)
 - Provider's network connection is slow
 - High latency between broker and provider/consumer
 

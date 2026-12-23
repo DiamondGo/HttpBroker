@@ -13,7 +13,7 @@ Start broker with default config:
 
 Console output:
 ```
-INFO  broker/server.go:94  status endpoint disabled
+INFO  broker/server.go:290  status endpoint disabled
 ```
 
 Try to access `/status`:
@@ -34,7 +34,7 @@ Start broker with status endpoint enabled:
 
 Console output:
 ```
-INFO  broker/server.go:92  status endpoint enabled at GET /status
+INFO  broker/server.go:288  status endpoint enabled at GET /status
 ```
 
 Access `/status`:
@@ -45,7 +45,7 @@ curl http://localhost:8080/status | jq
 **Result:**
 ```json
 {
-  "version": "",
+  "version": "dev",
   "endpoints": []
 }
 ```
@@ -53,7 +53,7 @@ curl http://localhost:8080/status | jq
 After starting provider and consumer:
 ```json
 {
-  "version": "",
+  "version": "dev",
   "endpoints": [
     {
       "name": "default",
@@ -107,7 +107,7 @@ Start broker:
 
 Console output:
 ```
-INFO  broker/server.go:92  status endpoint enabled at GET /status
+INFO  broker/server.go:288  status endpoint enabled at GET /status
 ```
 
 ---
@@ -121,7 +121,7 @@ The debug config has it enabled by default:
 
 Console output:
 ```
-INFO  broker/server.go:92  status endpoint enabled at GET /status
+INFO  broker/server.go:288  status endpoint enabled at GET /status
 ```
 
 ---
