@@ -818,7 +818,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "pollmux"
 version = "0.1.0-dev.0"
-source = "git+https://github.com/DiamondGo/pollmux-rs?branch=main#b2764570e7a9a004d4eaba9c48d73f1772aa8f0c"
+source = "git+https://github.com/DiamondGo/pollmux-rs?branch=main#7c0b94b2e33bad496477a9d91048569a66b2ce96"
 dependencies = [
  "axum",
  "futures-util",
