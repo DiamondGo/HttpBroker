@@ -131,7 +131,16 @@ func (r *EndpointRegistry) NotifyProviderArrived(endpointName string) {
 	if !ok {
 		return
 	}
+	ep.broadcast()
+}
+
+// broadcast wakes every WaitForProvider on the endpoint. It holds cond.L so
+// a waiter that has checked for a provider but not yet called Wait cannot
+// miss the wake-up.
+func (ep *Endpoint) broadcast() {
+	ep.cond.L.Lock()
 	ep.cond.Broadcast()
+	ep.cond.L.Unlock()
 }
 
 // WaitForProvider returns the provider yamux session for an endpoint, blocking
@@ -179,7 +188,7 @@ func (r *EndpointRegistry) WaitForProvider(
 	go func() {
 		select {
 		case <-done:
-			ep.cond.Broadcast()
+			ep.broadcast()
 		case <-stopBroadcast:
 		}
 	}()
@@ -204,14 +213,7 @@ func (r *EndpointRegistry) WaitForProvider(
 		if ys != nil {
 			return ys, true
 		}
-
-		// Also wake periodically (every 30s) to re-check done in case the
-		// broadcast goroutine races with cond.Wait().
-		timer := time.AfterFunc(30*time.Second, func() {
-			ep.cond.Broadcast()
-		})
 		ep.cond.Wait()
-		timer.Stop()
 	}
 }
 
