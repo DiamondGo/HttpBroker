@@ -5,8 +5,8 @@ Revision **1.0.0-draft**.
 This document specifies HttpBroker's application protocol: what consumers,
 providers and the broker say to each other on top of a pollmux connection.
 It is enough, together with the pollmux specification, to write a consumer,
-provider or broker in another language that interoperates with the Go
-implementation in this repository.
+provider or broker in another language that interoperates with the Go,
+Python and Rust implementations in this repository.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be
 interpreted as described in RFC 2119.

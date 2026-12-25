@@ -19,6 +19,18 @@ def meta(role: str, endpoint: str) -> dict[str, str]:
     return {META_ROLE: role, META_ENDPOINT: endpoint}
 
 
+def validate_meta(meta: dict[str, str]) -> tuple[str, str]:
+    """The broker's check of connect meta (§3); ValueError means 400."""
+    role, endpoint = meta.get(META_ROLE, ""), meta.get(META_ENDPOINT, "")
+    if not role or not endpoint:
+        raise ValueError("meta must carry both role and endpoint")
+    if role not in (ROLE_CONSUMER, ROLE_PROVIDER):
+        raise ValueError(f"role must be 'consumer' or 'provider', got {role!r}")
+    if len(endpoint.encode()) > MAX_ENDPOINT_NAME_LEN:
+        raise ValueError(f"endpoint name too long ({len(endpoint.encode())} bytes, max {MAX_ENDPOINT_NAME_LEN})")
+    return role, endpoint
+
+
 def encode_target(target: str) -> bytes:
     """The stream header for target: one length byte, then the address (§6.1)."""
     raw = target.encode()

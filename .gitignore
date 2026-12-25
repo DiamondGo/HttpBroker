@@ -32,3 +32,6 @@ go.work
 *.log
 
 local/
+
+# Rust client crate build output
+clients/rust/target/

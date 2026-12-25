@@ -1,19 +1,24 @@
-"""Cross-language interoperability: the Go broker with Go and Python peers.
+"""Cross-language interoperability of HttpBroker's Go, Python and Rust peers.
 
-Every test runs a Go broker and a consumer/provider pair where at least one
-side is the Python client (clients/python), then sends traffic through the
-consumer's SOCKS5 port to a local echo server via the provider.
+Every broker (Go, clients/python, clients/rust) is run with consumers and
+providers of every language, in stream and batch poll mode; traffic goes
+through a consumer's SOCKS5 port to a local echo server via a provider.
+Broker behaviour that clients cannot see through a tunnel (status codes,
+redirects, /status, eviction) is checked against each broker over raw HTTP.
 
 Run from the repository root with the clients/python environment:
 
     clients/python/.venv/bin/pytest interop
 
-The Go binaries are built from this checkout into a temporary directory.
+The Go binaries and the Rust crate are built from this checkout. Set
+INTEROP_IMPLS (e.g. "go,py") to leave out an implementation.
 """
 
 from __future__ import annotations
 
 import asyncio
+import http.client
+import itertools
 import json
 import os
 import random
@@ -22,7 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-import urllib.request
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -30,6 +35,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 60
+IMPLS = [i for i in os.environ.get("INTEROP_IMPLS", "go,py,rs").split(",") if i]
+MODES = ["stream", "batch"]
+PAIRS = list(itertools.product(IMPLS, IMPLS))
+PAIR_IDS = [f"{c}-consumer-{p}-provider" for c, p in PAIRS]
 
 
 def free_port() -> int:
@@ -38,109 +47,182 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def wait_port(port: int, timeout: float = 30) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return
+        except OSError:
+            time.sleep(0.05)
+    raise AssertionError(f"nothing listening on {port}")
+
+
+def eventually(check, timeout: float = 10, what: str = "condition"):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            if v := check():
+                return v
+        except (OSError, AssertionError, http.client.HTTPException) as e:
+            last = e
+        time.sleep(0.05)
+    raise AssertionError(f"{what} not met in {timeout}s (last error: {last!r})")
+
+
 @pytest.fixture(scope="session")
-def gobin():
+def bins():
+    """Paths of every implementation's executables."""
     out = Path(tempfile.mkdtemp())
-    for name in ("broker", "consumer", "provider"):
-        subprocess.run(["go", "build", "-o", str(out / name), f"./cmd/{name}"], cwd=ROOT, check=True)
-    return out
+    b = {}
+    if "go" in IMPLS:
+        for name in ("broker", "consumer", "provider"):
+            subprocess.run(["go", "build", "-o", str(out / name), f"./cmd/{name}"], cwd=ROOT, check=True)
+        b["go"] = out
+    if "rs" in IMPLS:
+        crate = ROOT / "clients" / "rust"
+        subprocess.run(["cargo", "build", "--quiet", "--bin", "httpbroker-rs"], cwd=crate, check=True)
+        meta = subprocess.run(["cargo", "metadata", "--format-version=1", "--no-deps"], cwd=crate,
+                              check=True, capture_output=True)
+        b["rs"] = Path(json.loads(meta.stdout)["target_directory"]) / "debug" / "httpbroker-rs"
+    return b
 
 
-class Harness:
-    def __init__(self, gobin: Path, workdir: Path, mode: str, token: str = ""):
-        self.gobin, self.workdir, self.mode, self.token = gobin, workdir, mode, token
+class Cluster:
+    """One broker and the clients attached to it, as child processes."""
+
+    def __init__(self, bins: dict, workdir: Path, broker: str, mode: str, token: str = "",
+                 redirect_url: str = ""):
+        self.bins, self.workdir, self.broker, self.mode = bins, workdir, broker, mode
+        self.token, self.redirect_url = token, redirect_url
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
-        self.procs: list[asyncio.subprocess.Process] = []
+        self.procs: list[subprocess.Popen] = []
+        workdir.mkdir(parents=True, exist_ok=True)
 
-    def _config(self, name: str, text: str) -> str:
-        path = self.workdir / f"{name}.yaml"
-        path.write_text(text)
-        return str(path)
-
-    async def _spawn(self, *args: str) -> asyncio.subprocess.Process:
-        log = open(self.workdir / f"{Path(args[0]).name}-{len(self.procs)}.log", "wb")
-        p = await asyncio.create_subprocess_exec(*args, stdout=log, stderr=subprocess.STDOUT)
+    def _spawn(self, name: str, args: list[str]) -> subprocess.Popen:
+        log = open(self.workdir / f"{len(self.procs):02d}-{name}.log", "wb")
+        p = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
+        log.close()
         self.procs.append(p)
         return p
 
-    async def start_broker(self) -> None:
-        auth = f"auth:\n  enabled: true\n  token: {self.token}\n" if self.token else ""
-        cfg = self._config("broker", (
-            f"server:\n  listen: \"127.0.0.1:{self.port}\"\n  status_endpoint_enabled: true\n"
-            f"tunnel:\n  poll_timeout: 5s\n  session_timeout: 15s\n  poll_mode: {self.mode}\n"
-            f"{auth}logging:\n  level: debug\n"
-        ))
-        await self._spawn(str(self.gobin / "broker"), "-c", cfg)
-        await wait_port(self.port)
+    def _config(self, name: str, text: str) -> str:
+        path = self.workdir / f"{len(self.procs):02d}-{name}.yaml"
+        path.write_text(text)
+        return str(path)
 
-    def _client_config(self, role: str, extra: str) -> str:
-        return self._config(f"go-{role}-{len(self.procs)}", (
-            f"broker:\n  url: {self.url}\n  endpoint: ep\n  auth_token: \"{self.token}\"\n"
+    def _native(self, impl: str) -> list[str]:
+        if impl == "py":
+            return [sys.executable, "-m", "httpbroker"]
+        return [str(self.bins["rs"])]
+
+    def start_broker(self) -> None:
+        name = f"{self.broker}-broker"
+        if self.broker == "go":
+            auth = f"auth:\n  enabled: true\n  token: {self.token}\n" if self.token else ""
+            redirect = (f"  unauthorized_redirect:\n    enabled: true\n    url: \"{self.redirect_url}\"\n"
+                        if self.redirect_url else "")
+            cfg = self._config(name, (
+                f"server:\n  listen: \"127.0.0.1:{self.port}\"\n  status_endpoint_enabled: true\n{redirect}"
+                f"tunnel:\n  poll_timeout: 5s\n  session_timeout: 15s\n  poll_mode: {self.mode}\n"
+                f"{auth}logging:\n  level: debug\n"
+            ))
+            self._spawn(name, [str(self.bins["go"] / "broker"), "-c", cfg])
+        else:
+            args = [*self._native(self.broker), "broker", "--listen", f"127.0.0.1:{self.port}", "--status",
+                    "--poll-timeout", "5", "--session-timeout", "15", "--log-level", "debug"]
+            if self.mode == "batch":
+                args.append("--batch")
+            if self.token:
+                args += ["--token", self.token]
+            if self.redirect_url:
+                args += ["--redirect-url", self.redirect_url]
+            self._spawn(name, args)
+        wait_port(self.port)
+
+    def _go_client(self, role: str, endpoint: str, extra: str, transport: str = "") -> subprocess.Popen:
+        name = f"go-{role}-{endpoint}"
+        cfg = self._config(name, (
+            f"broker:\n  url: {self.url}\n  endpoint: {endpoint}\n  auth_token: \"{self.token}\"\n"
             f"{extra}transport:\n  poll_interval: 0s\n  retry_backoff: 500ms\n  poll_mode: {self.mode}\n"
-            "logging:\n  level: debug\n"
+            f"{transport}logging:\n  level: debug\n"
         ))
+        return self._spawn(name, [str(self.bins["go"] / role), "-c", cfg])
 
-    async def go_provider(self) -> asyncio.subprocess.Process:
-        cfg = self._client_config("provider", "provider:\n  scrub_headers: false\n  dial_timeout: 5s\n")
-        return await self._spawn(str(self.gobin / "provider"), "-c", cfg)
-
-    async def go_consumer(self) -> int:
-        socks = free_port()
-        cfg = self._client_config("consumer", f"socks5:\n  listen: \"127.0.0.1:{socks}\"\n")
-        await self._spawn(str(self.gobin / "consumer"), "-c", cfg)
-        return socks
-
-    def _py_args(self, role: str) -> list[str]:
-        args = [sys.executable, "-m", "httpbroker", role, "--broker-url", self.url,
-                "--endpoint", "ep", "--retry-backoff", "0.5", "--log-level", "debug"]
+    def _native_client(self, impl: str, role: str, endpoint: str, extra: list[str]) -> subprocess.Popen:
+        args = [*self._native(impl), role, "--broker-url", self.url, "--endpoint", endpoint,
+                "--retry-backoff", "0.5", "--log-level", "debug", *extra]
         if self.mode == "batch":
             args.append("--batch")
-        return args
+        if self.token:
+            args += ["--token", self.token]
+        return self._spawn(f"{impl}-{role}-{endpoint}", args)
 
-    async def py_provider(self) -> asyncio.subprocess.Process:
-        env_token = ["--token", self.token] if self.token else []
-        return await self._spawn(*self._py_args("provider"), *env_token)
+    def provider(self, impl: str, endpoint: str = "ep", transport: str = "") -> subprocess.Popen:
+        if impl == "go":
+            return self._go_client("provider", endpoint, "provider:\n  scrub_headers: false\n  dial_timeout: 5s\n",
+                                   transport)
+        return self._native_client(impl, "provider", endpoint, ["--dial-timeout", "5"])
 
-    async def py_consumer(self) -> int:
+    def consumer(self, impl: str, endpoint: str = "ep", transport: str = "") -> int:
+        """Starts a consumer; its SOCKS5 port, once listening."""
         socks = free_port()
-        env_token = ["--token", self.token] if self.token else []
-        await self._spawn(*self._py_args("consumer"), "--socks5-listen", f"127.0.0.1:{socks}", *env_token)
+        if impl == "go":
+            self._go_client("consumer", endpoint, f"socks5:\n  listen: \"127.0.0.1:{socks}\"\n", transport)
+        else:
+            self._native_client(impl, "consumer", endpoint, ["--socks5-listen", f"127.0.0.1:{socks}"])
+        wait_port(socks)
         return socks
 
+    def request(self, method: str, path: str, body: bytes | str | None = None,
+                headers: dict | None = None) -> tuple[int, dict, bytes]:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            c.request(method, path, body=body, headers=headers or {})
+            r = c.getresponse()
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+        finally:
+            c.close()
+
+    def connect(self, meta: dict | None, token: str | None = None) -> tuple[int, dict]:
+        req = {"protocol_version": 1}
+        if meta is not None:
+            req["meta"] = meta
+        headers = {"Content-Type": "application/json"}
+        if token is None:
+            token = self.token
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        status, _, body = self.request("POST", "/tunnel/connect", json.dumps(req), headers)
+        return status, (json.loads(body) if status == 200 else {})
+
     def status(self) -> dict:
-        with urllib.request.urlopen(f"{self.url}/status", timeout=2) as r:
-            return json.load(r)
+        status, _, body = self.request("GET", "/status")
+        assert status == 200, status
+        return json.loads(body)
 
-    async def wait_endpoint(self, consumers: int) -> None:
-        for _ in range(200):
-            eps = {e["name"]: e for e in (await asyncio.to_thread(self.status))["endpoints"]}
-            ep = eps.get("ep")
-            if ep and ep["has_provider"] and ep["consumer_count"] >= consumers:
-                return
-            await asyncio.sleep(0.05)
-        raise AssertionError(f"endpoint not ready: {self.status()}")
+    def endpoint(self, name: str) -> dict:
+        return {e["name"]: e for e in self.status()["endpoints"]}.get(name, {})
 
-    async def stop(self) -> None:
+    def wait_endpoint(self, name: str = "ep", consumers: int = 1, provider: bool = True) -> None:
+        def ready():
+            ep = self.endpoint(name)
+            return ep.get("has_provider", False) >= provider and ep.get("consumer_count", 0) >= consumers
+
+        eventually(ready, 20, f"endpoint {name} with {consumers} consumer(s)")
+
+    def stop(self) -> None:
         for p in reversed(self.procs):
-            if p.returncode is None:
+            if p.poll() is None:
                 p.terminate()
         for p in self.procs:
             try:
-                await asyncio.wait_for(p.wait(), 5)
-            except asyncio.TimeoutError:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
                 p.kill()
-
-
-async def wait_port(port: int) -> None:
-    for _ in range(200):
-        try:
-            _, w = await asyncio.open_connection("127.0.0.1", port)
-            w.close()
-            return
-        except OSError:
-            await asyncio.sleep(0.05)
-    raise AssertionError(f"nothing listening on {port}")
+                p.wait()
 
 
 @asynccontextmanager
@@ -212,92 +294,282 @@ async def round_trip(socks_port: int, echo_port: int, size: int, half_close: boo
     assert len(got) == size and got == data
 
 
-PAIRS = [("go", "py"), ("py", "go"), ("py", "py")]
-
-
-def run(gobin, tmp_path, mode, body, token=""):
-    async def main():
-        h = Harness(gobin, tmp_path, mode, token)
+async def round_trip_eventually(socks: int, echo: int, size: int, timeout: float = 20) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
         try:
-            await h.start_broker()
-            await asyncio.wait_for(body(h), TIMEOUT)
-        finally:
-            await h.stop()
-
-    asyncio.run(main())
-
-
-async def start_pair(h: Harness, consumer: str, provider: str) -> int:
-    h.provider = await (h.go_provider() if provider == "go" else h.py_provider())
-    socks = await (h.go_consumer() if consumer == "go" else h.py_consumer())
-    await h.wait_endpoint(consumers=1)
-    await wait_port(socks)
-    return socks
+            await asyncio.wait_for(round_trip(socks, echo, size), 5)
+            return
+        except (AssertionError, ConnectionError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+            if time.monotonic() > deadline:
+                raise
+            await asyncio.sleep(0.2)
 
 
-@pytest.mark.parametrize("mode", ["stream", "batch"])
-@pytest.mark.parametrize("consumer,provider", PAIRS, ids=[f"{c}-consumer-{p}-provider" for c, p in PAIRS])
-def test_tunnel(gobin, tmp_path, consumer, provider, mode):
-    async def body(h):
-        socks = await start_pair(h, consumer, provider)
+def run(coro_fn, *args) -> None:
+    asyncio.run(asyncio.wait_for(coro_fn(*args), TIMEOUT))
+
+
+# --- The matrix: every broker, every consumer, every provider ---------------
+
+
+@pytest.fixture(scope="module", params=list(itertools.product(IMPLS, MODES)),
+                ids=[f"{b}-broker-{m}" for b, m in itertools.product(IMPLS, MODES)])
+def cluster(request, bins, tmp_path_factory):
+    """A broker with one provider per language, each on its own endpoint,
+    and one consumer per language for each endpoint."""
+    broker, mode = request.param
+    c = Cluster(bins, tmp_path_factory.mktemp(f"{broker}-{mode}"), broker, mode)
+    try:
+        c.start_broker()
+        for p in IMPLS:
+            c.provider(p, endpoint=f"ep-{p}")
+        c.socks = {(cons, p): c.consumer(cons, endpoint=f"ep-{p}") for cons, p in PAIRS}
+        for p in IMPLS:
+            c.wait_endpoint(f"ep-{p}", consumers=len(IMPLS))
+        yield c
+    finally:
+        c.stop()
+
+
+@pytest.mark.parametrize("consumer,provider", PAIRS, ids=PAIR_IDS)
+def test_tunnel(cluster, consumer, provider):
+    async def body():
+        socks = cluster.socks[(consumer, provider)]
         async with echo_server() as echo:
             await round_trip(socks, echo, 1)
             await asyncio.gather(*(round_trip(socks, echo, n) for n in (1000, 300_000, 2_000_000)))
 
-    run(gobin, tmp_path, mode, body)
+    run(body)
 
 
-@pytest.mark.parametrize("mode", ["stream", "batch"])
-@pytest.mark.parametrize("consumer,provider", PAIRS, ids=[f"{c}-consumer-{p}-provider" for c, p in PAIRS])
-def test_half_close(gobin, tmp_path, consumer, provider, mode):
+@pytest.mark.parametrize("consumer,provider", PAIRS, ids=PAIR_IDS)
+def test_half_close(cluster, consumer, provider):
     """§6.5: a client's half-close crosses the tunnel and the reply still arrives."""
 
-    async def body(h):
-        socks = await start_pair(h, consumer, provider)
+    async def body():
+        socks = cluster.socks[(consumer, provider)]
         async with echo_server() as echo:
             await asyncio.gather(*(round_trip(socks, echo, n, half_close=True) for n in (1, 300_000)))
 
-    run(gobin, tmp_path, mode, body)
+    run(body)
 
 
-@pytest.mark.parametrize("consumer,provider", PAIRS, ids=[f"{c}-consumer-{p}-provider" for c, p in PAIRS])
-def test_dial_failure_ends_stream_without_data(gobin, tmp_path, consumer, provider):
-    async def body(h):
-        socks = await start_pair(h, consumer, provider)
-        reader, writer = await socks_connect(socks, "127.0.0.1", free_port())
-        assert await asyncio.wait_for(reader.read(), 10) == b""
+@pytest.mark.parametrize("consumer,provider", PAIRS, ids=PAIR_IDS)
+def test_dial_failure_ends_stream_without_data(cluster, consumer, provider):
+    """§6.4: a target the provider cannot reach ends the stream with no data."""
+
+    async def body():
+        reader, writer = await socks_connect(cluster.socks[(consumer, provider)], "127.0.0.1", free_port())
+        assert await asyncio.wait_for(reader.read(), 15) == b""
         writer.close()
 
-    run(gobin, tmp_path, "stream", body)
+    run(body)
 
 
-@pytest.mark.parametrize("consumer", ["go", "py"])
-def test_provider_replacement(gobin, tmp_path, consumer):
-    """§5.2: the provider leaving ends consumer sessions; they reconnect."""
+# --- Broker behaviour, per broker ------------------------------------------
 
-    async def body(h):
-        socks = await start_pair(h, consumer, "py")
+
+@pytest.fixture
+def make_cluster(bins, tmp_path):
+    made = []
+
+    def make(broker: str, mode: str = "stream", **kw) -> Cluster:
+        c = Cluster(bins, tmp_path / f"{broker}-{len(made)}", broker, mode, **kw)
+        made.append(c)
+        c.start_broker()
+        return c
+
+    yield make
+    for c in made:
+        c.stop()
+
+
+def eviction_bound(broker: str) -> float:
+    """How long a broker may take to evict a client that died mid-poll: the
+    5 s grace plus a 2 s reaper tick, and for Go a 10 s heartbeat too, as Go
+    pollmux only notices a dropped stream poll when it next writes."""
+    return 20 if broker == "go" else 10
+
+
+def _next(impl: str, k: int = 1) -> str:
+    return IMPLS[(IMPLS.index(impl) + k) % len(IMPLS)]
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+@pytest.mark.parametrize("consumer", IMPLS)
+def test_provider_replacement(make_cluster, broker, consumer):
+    """§5.2: the provider leaving ends consumer sessions; they reconnect to
+    the next provider, here of another language."""
+    c = make_cluster(broker)
+    first = c.provider(_next(consumer))
+    socks = c.consumer(consumer)
+    c.wait_endpoint()
+
+    async def body():
         async with echo_server() as echo:
             await round_trip(socks, echo, 10_000)
-            h.provider.terminate()
-            await h.provider.wait()
-            await h.py_provider()
-            await h.wait_endpoint(consumers=1)
-            for _ in range(100):
-                try:
-                    await round_trip(socks, echo, 10_000)
-                    return
-                except (AssertionError, ConnectionError, asyncio.IncompleteReadError):
-                    await asyncio.sleep(0.2)
-            await round_trip(socks, echo, 10_000)
+            first.terminate()
+            first.wait(5)
+            eventually(lambda: not c.endpoint("ep").get("has_provider"), eviction_bound(broker), "provider gone")
+            c.provider(_next(consumer, 2))
+            c.wait_endpoint()
+            await round_trip_eventually(socks, echo, 10_000)
 
-    run(gobin, tmp_path, "stream", body)
+    run(body)
 
 
-def test_auth(gobin, tmp_path):
-    async def body(h):
-        socks = await start_pair(h, "py", "py")
+@pytest.mark.parametrize("broker", IMPLS)
+@pytest.mark.parametrize("consumer", IMPLS)
+def test_consumer_before_provider(make_cluster, broker, consumer):
+    """§5.3: a stream opened before any provider waits for one."""
+    c = make_cluster(broker)
+    socks = c.consumer(consumer)
+    c.wait_endpoint(provider=False)
+
+    async def body():
+        async with echo_server() as echo:
+            pending = asyncio.create_task(round_trip(socks, echo, 10_000))
+            await asyncio.sleep(1)
+            assert not pending.done()
+            c.provider(_next(consumer))
+            await asyncio.wait_for(pending, 20)
+
+    run(body)
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+@pytest.mark.parametrize("impl", IMPLS)
+def test_auth_tunnel(make_cluster, broker, impl):
+    c = make_cluster(broker, token="s3cret")
+    c.provider(impl)
+    socks = c.consumer(_next(impl))
+    c.wait_endpoint()
+
+    async def body():
         async with echo_server() as echo:
             await round_trip(socks, echo, 10_000)
 
-    run(gobin, tmp_path, "stream", body, token="s3cret")
+    run(body)
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_auth_http(make_cluster, broker):
+    """§2: the token guards /tunnel; failures get the Go broker's 401."""
+    c = make_cluster(broker, token="s3cret")
+    meta = {"role": "consumer", "endpoint": "ep"}
+    for token in ("", "wrong", "s3cret-longer"):
+        status, headers, body = c.request("POST", "/tunnel/connect", json.dumps({"protocol_version": 1, "meta": meta}),
+                                          {"Authorization": f"Bearer {token}"} if token else {})
+        assert (status, body) == (401, b'{"error":"unauthorized"}\n'), token
+        assert headers["content-type"].startswith("text/plain")
+    status, _, _ = c.request("POST", "/tunnel/abc/poll")
+    assert status == 401
+    status, _, _ = c.request("DELETE", "/tunnel/abc")
+    assert status == 401
+    assert c.connect(meta)[0] == 200
+    status, _, _ = c.request("DELETE", "/tunnel/0123", headers={"Authorization": "Bearer s3cret"})
+    assert status == 404
+    assert c.request("GET", "/tunnel/connect")[0] == 405
+    assert c.request("GET", "/nope")[0] == 404
+    assert c.request("GET", "/status")[0] == 200
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_redirect(make_cluster, broker):
+    """Unauthorized and unknown requests are redirected when configured."""
+    c = make_cluster(broker, token="s3cret", redirect_url="www.example.com")
+    status, headers, _ = c.request("POST", "/tunnel/connect", "{}")
+    assert (status, headers.get("location")) == (302, "http://www.example.com")
+    status, headers, _ = c.request("GET", "/elsewhere", headers={"X-Forwarded-Proto": "https"})
+    assert (status, headers.get("location")) == (302, "https://www.example.com")
+    c2 = make_cluster(broker, redirect_url="/landing")
+    status, headers, _ = c2.request("GET", "/elsewhere")
+    assert (status, headers.get("location")) == (302, "/landing")
+    c3 = make_cluster(broker, redirect_url="https://example.org/x")
+    status, headers, _ = c3.request("GET", "/")
+    assert (status, headers.get("location")) == (302, "https://example.org/x")
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_connect_meta_vectors(make_cluster, broker):
+    """docs/vectors/connect_meta.json against the running broker."""
+    c = make_cluster(broker)
+    cases = json.loads((ROOT / "docs" / "vectors" / "connect_meta.json").read_text())["cases"]
+    for case in cases:
+        assert c.connect(case["meta"])[0] == case["status"], case["name"]
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_status(make_cluster, broker):
+    c = make_cluster(broker)
+    assert c.connect({"role": "consumer", "endpoint": "a"})[0] == 200
+    assert c.connect({"role": "consumer", "endpoint": "a"})[0] == 200
+    assert c.connect({"role": "provider", "endpoint": "b"})[0] == 200
+    s = c.status()
+    assert isinstance(s["version"], str) and s["version"]
+    assert s["total_sessions"] == 3
+    assert s["resumable_sessions"] == 0 and s["detached_resumable_sessions"] == 0
+    eps = {e["name"]: e for e in s["endpoints"]}
+    assert set(eps) == {"a", "b"}
+    for e in eps.values():
+        assert e["provider_resumable"] is False and e["provider_detached"] is False
+        assert e["resumable_consumer_count"] == 0
+    assert (eps["a"]["has_provider"], eps["a"]["consumer_count"]) == (False, 2)
+    assert (eps["b"]["has_provider"], eps["b"]["consumer_count"]) == (True, 0)
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_duplicate_provider_closed(make_cluster, broker):
+    """§5.1: a second provider for an endpoint is closed; the first stays."""
+    c = make_cluster(broker)
+    meta = {"role": "provider", "endpoint": "ep"}
+    first = c.connect(meta)[1]["session_id"]
+    second = c.connect(meta)
+    assert second[0] == 200
+    send_only = {"X-Send-Only": "true"}
+    eventually(lambda: c.request("POST", f"/tunnel/{second[1]['session_id']}/poll", b"", send_only)[0] == 410,
+               5, "duplicate provider closed")
+    assert c.request("POST", f"/tunnel/{first}/poll", b"", send_only)[0] == 200
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_endpoint_limit(make_cluster, broker):
+    """§5.1: at most 1024 endpoints; a consumer for one more gets 500."""
+    c = make_cluster(broker)
+    for i in range(1024):
+        assert c.connect({"role": "consumer", "endpoint": f"e{i}"})[0] == 200, i
+    assert c.connect({"role": "consumer", "endpoint": "one-too-many"})[0] == 500
+    assert c.connect({"role": "consumer", "endpoint": "e0"})[0] == 200
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_broken_poll_evicted(make_cluster, broker):
+    """§8: a session whose poll connection dropped is evicted by the
+    broken-poll reaper, not left to the 15 s idle timeout."""
+    c = make_cluster(broker)
+    sid = c.connect({"role": "consumer", "endpoint": "ep"})[1]["session_id"]
+    s = socket.create_connection(("127.0.0.1", c.port))
+    s.sendall(f"POST /tunnel/{sid}/poll HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n".encode())
+    time.sleep(0.5)
+    s.close()
+    eventually(lambda: c.status()["total_sessions"] == 0, eviction_bound(broker), "broken-poll eviction")
+
+
+@pytest.mark.parametrize("broker", [b for b in IMPLS if b != "go"])
+def test_go_clients_fall_back_from_websocket_and_resume(make_cluster, broker):
+    """Brokers that offer neither WebSocket nor resume still serve Go
+    clients configured to ask for them."""
+    if "go" not in IMPLS:
+        pytest.skip("needs the Go clients")
+    c = make_cluster(broker)
+    ask = "  prefer_websocket: true\n  prefer_resume: true\n"
+    c.provider("go", transport=ask)
+    socks = c.consumer("go", transport=ask)
+    c.wait_endpoint()
+
+    async def body():
+        async with echo_server() as echo:
+            await round_trip(socks, echo, 300_000)
+
+    run(body)

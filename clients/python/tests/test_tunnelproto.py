@@ -83,3 +83,15 @@ def test_socks_handshake(atyp, addr, target):
         assert bytes(written) == bytes([5, 0])
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    "c", json.loads((VECTORS / "connect_meta.json").read_text())["cases"], ids=lambda c: c["name"]
+)
+def test_validate_meta(c):
+    meta = c["meta"] or {}
+    if c["status"] == 200:
+        assert tunnelproto.validate_meta(meta) == (meta["role"], meta["endpoint"])
+    else:
+        with pytest.raises(ValueError):
+            tunnelproto.validate_meta(meta)
