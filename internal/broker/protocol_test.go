@@ -23,21 +23,37 @@ import (
 
 const protocolAddr = "127.0.0.1:18110"
 
-func startProtocolBroker(t *testing.T) string {
+func startProtocolBroker(t *testing.T) (string, *Server) {
 	t.Helper()
 	srv := NewServer(Config{
 		ListenAddr:     protocolAddr,
 		PollTimeout:    time.Second,
 		SessionTimeout: time.Minute,
 	}, zap.NewNop())
-	go srv.Start()
+	started := make(chan error, 1)
+	go func() { started <- srv.Start() }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		srv.Stop(ctx)
 	})
 	waitForServerReady(t, protocolAddr)
-	return "http://" + protocolAddr
+	select {
+	case err := <-started:
+		t.Fatalf("broker failed to start: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	return "http://" + protocolAddr, srv
+}
+
+func (s *Server) waitingStreams(endpoint string) int {
+	ep, ok := s.registry.GetEndpoint(endpoint)
+	if !ok {
+		return 0
+	}
+	ep.mu.RLock()
+	defer ep.mu.RUnlock()
+	return ep.waiters
 }
 
 // dialHop connects a bare client hop and returns its yamux session: a
@@ -121,7 +137,7 @@ func TestProtocolConnectMeta(t *testing.T) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
-	url := startProtocolBroker(t)
+	url, _ := startProtocolBroker(t)
 	for _, c := range f.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			body, _ := json.Marshal(map[string]any{"protocol_version": 1, "meta": c.Meta})
@@ -149,7 +165,7 @@ func TestProtocolConnectMeta(t *testing.T) {
 // for byte, payload may follow it without waiting, and each direction
 // half-closes independently.
 func TestProtocolStreamRelay(t *testing.T) {
-	url := startProtocolBroker(t)
+	url, _ := startProtocolBroker(t)
 	_, provider := dialHop(t, url, "provider", "relay")
 	_, consumer := dialHop(t, url, "consumer", "relay")
 
@@ -186,7 +202,7 @@ func TestProtocolStreamRelay(t *testing.T) {
 
 // TestProtocolConsumerBeforeProvider covers §5.3.
 func TestProtocolConsumerBeforeProvider(t *testing.T) {
-	url := startProtocolBroker(t)
+	url, srv := startProtocolBroker(t)
 	_, consumer := dialHop(t, url, "consumer", "early")
 	st, err := consumer.OpenStream()
 	if err != nil {
@@ -196,7 +212,9 @@ func TestProtocolConsumerBeforeProvider(t *testing.T) {
 	if _, err := st.Write(append([]byte{9}, "early:123"...)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, 5*time.Second, "the stream held for a provider", func() bool {
+		return srv.waitingStreams("early") == 1
+	})
 
 	_, provider := dialHop(t, url, "provider", "early")
 	ps := acceptStream(t, provider)
@@ -207,7 +225,7 @@ func TestProtocolConsumerBeforeProvider(t *testing.T) {
 
 // TestProtocolDuplicateProvider covers §5.1.
 func TestProtocolDuplicateProvider(t *testing.T) {
-	url := startProtocolBroker(t)
+	url, _ := startProtocolBroker(t)
 	_, first := dialHop(t, url, "provider", "dup")
 	_, second := dialHop(t, url, "provider", "dup")
 	waitClosed(t, "the duplicate provider's session", second)
@@ -224,11 +242,13 @@ func TestProtocolDuplicateProvider(t *testing.T) {
 
 // TestProtocolProviderDeparture covers §5.2.
 func TestProtocolProviderDeparture(t *testing.T) {
-	url := startProtocolBroker(t)
+	url, srv := startProtocolBroker(t)
 	pconn, provider := dialHop(t, url, "provider", "gone")
 	_, c1 := dialHop(t, url, "consumer", "gone")
 	_, c2 := dialHop(t, url, "consumer", "gone")
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, 5*time.Second, "provider and both consumers registered", func() bool {
+		return srv.registry.HasProvider("gone") && srv.registry.ConsumerCount("gone") == 2
+	})
 
 	provider.Close()
 	pconn.Close()
