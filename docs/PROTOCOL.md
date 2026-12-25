@@ -192,6 +192,11 @@ An implementation MUST support half-close: HTTP clients that shut down their
 write side after sending a request, and servers that keep sending after
 reading EOF, are common.
 
+The Go consumer is an exception on its input side: it does not pass a SOCKS
+client's half-close into the tunnel, and sends FIN upstream only once the
+target-to-client direction has ended. The broker and the Go provider
+propagate half-close in both directions.
+
 ## 7. Authentication
 
 When the broker is configured with a token, every request under `/tunnel/`
