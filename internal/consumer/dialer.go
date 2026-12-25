@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
 	"github.com/hashicorp/yamux"
 	"go.uber.org/zap"
 )
@@ -60,17 +61,11 @@ func NewTunnelDialer(sess *yamux.Session, logger *zap.Logger) *TunnelDialer {
 // Called by go-socks5 for each CONNECT request.
 // addr is "host:port" (may contain a domain name, not just IP).
 //
-// Target address format (must match broker's relay.go and provider's handler.go):
-//   - Byte 0: uint8 = length of host:port string
-//   - Bytes 1..N: host:port string (e.g., "example.com:443")
+// The header format is tunnelproto's; see docs/PROTOCOL.md.
 func (d *TunnelDialer) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	// Validate address length fits in a single byte.
-	if len(addr) > 255 {
-		return nil, fmt.Errorf(
-			"consumer: target address too long (%d bytes, max 255): %s",
-			len(addr),
-			addr,
-		)
+	header, err := tunnelproto.EncodeTarget(addr)
+	if err != nil {
+		return nil, fmt.Errorf("consumer: %w", err)
 	}
 
 	// Open a new yamux stream to the broker.
@@ -78,11 +73,6 @@ func (d *TunnelDialer) Dial(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, fmt.Errorf("consumer: failed to open yamux stream: %w", err)
 	}
-
-	// Write the target address header: [1 byte length][host:port string].
-	header := make([]byte, 1+len(addr))
-	header[0] = byte(len(addr))
-	copy(header[1:], addr)
 
 	if _, err := stream.Write(header); err != nil {
 		stream.Close()

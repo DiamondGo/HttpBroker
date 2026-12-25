@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
 	"github.com/hashicorp/yamux"
 )
 
@@ -32,9 +33,6 @@ type Endpoint struct {
 // the connect request's meta), so without a cap an unauthenticated client
 // could grow the registry unbounded by connecting with fresh names.
 const maxEndpoints = 1024
-
-// maxEndpointNameLen caps a single endpoint name's length for the same reason.
-const maxEndpointNameLen = 128
 
 // EndpointRegistry manages all named endpoints. Session lifecycle (creation,
 // lookup, expiry) is entirely owned by pollmux.SessionStore; this registry is
@@ -282,12 +280,12 @@ func (r *EndpointRegistry) Forget(sessionID, role, endpoint string) {
 
 	ep.mu.Lock()
 	defer ep.mu.Unlock()
-	if role == "provider" {
+	if role == tunnelproto.RoleProvider {
 		if ep.ProviderSession != nil && ep.ProviderSession.ID == sessionID {
 			ep.ProviderSession = nil
 			ep.ProviderYamux = nil
 		}
-	} else if role == "consumer" {
+	} else if role == tunnelproto.RoleConsumer {
 		delete(ep.ConsumerSessions, sessionID)
 	}
 	r.deleteIfEmptyLocked(endpoint, ep)
@@ -378,11 +376,11 @@ func halfResumablePeersLocked(ep *Endpoint, joined *brokerSession) []*brokerSess
 	want := joined.Resumable()
 	var peers []*brokerSession
 	switch joined.Role {
-	case "consumer":
+	case tunnelproto.RoleConsumer:
 		if p := ep.ProviderSession; p != nil && p.Resumable() != want {
 			peers = append(peers, p)
 		}
-	case "provider":
+	case tunnelproto.RoleProvider:
 		for _, c := range ep.ConsumerSessions {
 			if c.Resumable() != want {
 				peers = append(peers, c)

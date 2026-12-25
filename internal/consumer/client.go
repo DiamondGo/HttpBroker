@@ -6,6 +6,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
 	"github.com/DiamondGo/pollmux"
 	socks5 "github.com/things-go/go-socks5"
 	"go.uber.org/zap"
@@ -110,12 +111,9 @@ func (c *Client) Run(ctx context.Context) error {
 	loop := &pollmux.ReconnectLoop{
 		Connect: func(ctx context.Context) (pollmux.Conn, error) {
 			connector := &pollmux.Connector{
-				BaseURL:   c.config.BrokerURL,
-				AuthToken: c.config.AuthToken,
-				Meta: map[string]string{
-					"role":     "consumer",
-					"endpoint": c.config.Endpoint,
-				},
+				BaseURL:                c.config.BrokerURL,
+				AuthToken:              c.config.AuthToken,
+				Meta:                   tunnelproto.Meta(tunnelproto.RoleConsumer, c.config.Endpoint),
 				PollInterval:           c.config.PollInterval,
 				CoalesceWindow:         c.config.CoalesceWindow,
 				InsecureSkipVerify:     c.config.InsecureSkipVerify,

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
 	"github.com/DiamondGo/pollmux"
 	"github.com/gorilla/mux"
 	"go.uber.org/zap"
@@ -171,8 +172,8 @@ func (s *Server) sweepBrokenPolls() {
 		}
 		s.logger.Info("evicted session whose poll connection dropped",
 			zap.String("session_id", d.sess.ID),
-			zap.String("role", d.sess.Meta()["role"]),
-			zap.String("endpoint", d.sess.Meta()["endpoint"]),
+			zap.String("role", d.sess.Meta()[tunnelproto.MetaRole]),
+			zap.String("endpoint", d.sess.Meta()[tunnelproto.MetaEndpoint]),
 			zap.Duration("quiet_for", now.Sub(d.at)))
 	}
 }
@@ -320,19 +321,8 @@ func NewServer(config Config, logger *zap.Logger) *Server {
 func (s *Server) authenticateConnect(
 	r *http.Request, req pollmux.ConnectRequest,
 ) (map[string]string, error) {
-	role, endpoint := req.Meta["role"], req.Meta["endpoint"]
-	if role == "" || endpoint == "" {
-		return nil, pollmux.StatusErrorf(http.StatusBadRequest,
-			"meta must carry both role and endpoint")
-	}
-	if role != "consumer" && role != "provider" {
-		return nil, pollmux.StatusErrorf(http.StatusBadRequest,
-			"role must be 'consumer' or 'provider', got %q", role)
-	}
-	if len(endpoint) > maxEndpointNameLen {
-		return nil, pollmux.StatusErrorf(http.StatusBadRequest,
-			"endpoint name too long (%d bytes, max %d)",
-			len(endpoint), maxEndpointNameLen)
+	if _, _, err := tunnelproto.ValidateMeta(req.Meta); err != nil {
+		return nil, err
 	}
 	return nil, nil
 }
@@ -340,9 +330,9 @@ func (s *Server) authenticateConnect(
 // onConnect runs after the session is already registered in the store, so
 // there's no race where an early poll finds no session and gets a 404.
 func (s *Server) onConnect(sess *pollmux.Session, meta map[string]string) error {
-	bs := &brokerSession{Session: sess, Role: meta["role"], Endpoint: meta["endpoint"]}
+	bs := &brokerSession{Session: sess, Role: meta[tunnelproto.MetaRole], Endpoint: meta[tunnelproto.MetaEndpoint]}
 
-	if bs.Role == "provider" {
+	if bs.Role == tunnelproto.RoleProvider {
 		go s.relay.HandleProvider(bs)
 	} else {
 		mismatched, err := s.registry.AddConsumer(bs.Endpoint, bs)
@@ -365,11 +355,11 @@ func (s *Server) onConnect(sess *pollmux.Session, meta map[string]string) error 
 // triggered it (client DELETE, sweeper eviction, or server-initiated close).
 func (s *Server) onDisconnect(sess *pollmux.Session, reason pollmux.DisconnectReason) {
 	meta := sess.Meta()
-	s.registry.Forget(sess.ID, meta["role"], meta["endpoint"])
+	s.registry.Forget(sess.ID, meta[tunnelproto.MetaRole], meta[tunnelproto.MetaEndpoint])
 	s.logger.Info("session ended",
 		zap.String("session_id", sess.ID),
-		zap.String("role", meta["role"]),
-		zap.String("endpoint", meta["endpoint"]),
+		zap.String("role", meta[tunnelproto.MetaRole]),
+		zap.String("endpoint", meta[tunnelproto.MetaEndpoint]),
 		zap.String("reason", reason.String()),
 	)
 }

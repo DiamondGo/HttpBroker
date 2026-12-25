@@ -88,6 +88,10 @@ Consumer 运行本地 SOCKS5 服务器。当你的浏览器通过 SOCKS5 代理�
 
 Provider 可以选择性地从 HTTP 请求中去除显示代理的请求头（`X-Forwarded-For`、`Via`、`Proxy-Authorization` 等）后再转发它们。
 
+### 线上协议
+
+Consumer、Broker、Provider 之间的隧道协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)，测试向量在 [docs/vectors/](docs/vectors/)。它建立在 [pollmux 线上协议](https://github.com/DiamondGo/pollmux-spec) 之上，其他语言写的 Consumer 或 Provider 只要遵循这两份规范，就能与这里的程序互通。
+
 ## NAT 穿透与内网穿透
 
 HttpBroker 在 **NAT 穿透**和**内网穿透**场景中表现出色，特别适用于传统 VPN 或直连不可行的情况：

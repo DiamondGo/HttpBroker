@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
 	"go.uber.org/zap"
 )
 
@@ -35,24 +36,13 @@ func (h *StreamHandler) Handle(stream net.Conn) {
 	defer stream.Close()
 
 	// Step 1: Read target address.
-	// Format: 1 byte length + host:port string.
-	addrLenBuf := make([]byte, 1)
-	if _, err := io.ReadFull(stream, addrLenBuf); err != nil {
-		h.logger.Error("failed to read address length from stream",
+	addr, err := tunnelproto.ReadTarget(stream)
+	if err != nil {
+		h.logger.Error("failed to read target from stream",
 			zap.Error(err),
 		)
 		return
 	}
-
-	addrLen := int(addrLenBuf[0])
-	addrBuf := make([]byte, addrLen)
-	if _, err := io.ReadFull(stream, addrBuf); err != nil {
-		h.logger.Error("failed to read address from stream",
-			zap.Error(err),
-		)
-		return
-	}
-	addr := string(addrBuf)
 
 	h.logger.Debug("handling stream",
 		zap.String("target", addr),
