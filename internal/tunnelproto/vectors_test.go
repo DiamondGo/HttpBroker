@@ -165,6 +165,8 @@ func genConnectMeta() any {
 			MetaProviderID: strings.Repeat("p", MaxProviderIDLen)}},
 		{"provider_id_too_long", map[string]string{MetaRole: RoleProvider, MetaEndpoint: "ep1",
 			MetaProviderID: strings.Repeat("p", MaxProviderIDLen+1)}},
+		{"provider_id_ignored_for_consumer", map[string]string{MetaRole: RoleConsumer, MetaEndpoint: "ep1",
+			MetaProviderID: strings.Repeat("p", MaxProviderIDLen+1)}},
 	} {
 		status := 200
 		if _, _, err := ValidateMeta(c.meta); err != nil {

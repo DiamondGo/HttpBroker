@@ -228,8 +228,9 @@ func TestProtocolConsumerBeforeProvider(t *testing.T) {
 
 // TestProtocolDuplicateProvider covers §5.1.
 func TestProtocolDuplicateProvider(t *testing.T) {
-	url, _ := startProtocolBroker(t)
+	url, srv := startProtocolBroker(t)
 	_, first := dialHopMeta(t, url, map[string]string{"role": "provider", "endpoint": "dup", "provider_id": "a"})
+	waitFor(t, 5*time.Second, "provider registered", func() bool { return srv.registry.HasProvider("dup") })
 	for _, id := range []string{"", "b"} {
 		meta := map[string]string{"role": "provider", "endpoint": "dup"}
 		if id != "" {

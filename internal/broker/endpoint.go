@@ -24,6 +24,11 @@ type Endpoint struct {
 	// causing each consumer to detect the failure and re-register.
 	consumerYamuxSessions map[string]*yamux.Session // session ID → yamux session
 
+	// replacedProviders holds provider sessions replaced by their own
+	// reconnect whose cleanup has not run yet; that cleanup must not touch
+	// the endpoint.
+	replacedProviders map[string]struct{}
+
 	mu   sync.RWMutex
 	cond *sync.Cond // broadcast when provider connects or disconnects
 }
@@ -83,7 +88,8 @@ func (r *EndpointRegistry) getOrCreateLocked(name string) (*Endpoint, error) {
 // held so no concurrent registration can retain an orphaned endpoint pointer.
 func (r *EndpointRegistry) deleteIfEmptyLocked(name string, ep *Endpoint) {
 	if ep.ProviderSession == nil && len(ep.ConsumerSessions) == 0 &&
-		len(ep.consumerYamuxSessions) == 0 && ep.waiters == 0 {
+		len(ep.consumerYamuxSessions) == 0 && ep.waiters == 0 &&
+		len(ep.replacedProviders) == 0 {
 		if r.endpoints[name] == ep {
 			delete(r.endpoints, name)
 		}
@@ -144,6 +150,10 @@ func (r *EndpointRegistry) SetProvider(
 			return nil, nil, fmt.Errorf("endpoint %q already has a provider", endpointName)
 		}
 		replaced = ep.ProviderSession
+		if ep.replacedProviders == nil {
+			ep.replacedProviders = make(map[string]struct{})
+		}
+		ep.replacedProviders[replaced.ID] = struct{}{}
 	}
 
 	ep.ProviderSession = session
@@ -264,6 +274,14 @@ func (r *EndpointRegistry) RemoveProvider(endpointName, sessionID string) {
 	}
 
 	ep.mu.Lock()
+	if _, ok := ep.replacedProviders[sessionID]; ok {
+		// Replaced by its own reconnect: the endpoint is no longer its own.
+		delete(ep.replacedProviders, sessionID)
+		r.deleteIfEmptyLocked(endpointName, ep)
+		ep.mu.Unlock()
+		r.mu.Unlock()
+		return
+	}
 	if ep.ProviderSession != nil && ep.ProviderSession.ID != sessionID {
 		// A different provider owns this endpoint now; leave it alone.
 		ep.mu.Unlock()

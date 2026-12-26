@@ -525,6 +525,7 @@ def test_duplicate_provider_refused(make_cluster, broker):
     it declares no provider_id or a different one; the first stays."""
     c = make_cluster(broker)
     first = c.connect({"role": "provider", "endpoint": "ep", "provider_id": "a"})[1]["session_id"]
+    eventually(lambda: c.endpoint("ep").get("has_provider"), 5, "provider registered")
     assert c.connect({"role": "provider", "endpoint": "ep"})[0] == 409
     assert c.connect({"role": "provider", "endpoint": "ep", "provider_id": "b"})[0] == 409
     assert c.connect({"role": "provider", "endpoint": "ep", "provider_id": "x" * 65})[0] == 400
@@ -540,6 +541,7 @@ def test_provider_reconnect_takes_over(make_cluster, broker):
     meta = {"role": "provider", "endpoint": "ep", "provider_id": "a"}
     old = c.connect(meta)[1]["session_id"]
     consumer = c.connect({"role": "consumer", "endpoint": "ep"})[1]["session_id"]
+    eventually(lambda: c.endpoint("ep").get("has_provider"), 5, "provider registered")
     status, body = c.connect(meta)
     assert status == 200
     send_only = {"X-Send-Only": "true"}

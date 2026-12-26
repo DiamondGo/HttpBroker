@@ -34,7 +34,7 @@ pub fn validate_meta(meta: &BTreeMap<String, String>) -> Result<(String, String)
         return Err(format!("endpoint name too long ({} bytes, max {MAX_ENDPOINT_NAME_LEN})", endpoint.len()));
     }
     let provider_id = meta.get(META_PROVIDER_ID).map(String::as_str).unwrap_or_default();
-    if provider_id.len() > MAX_PROVIDER_ID_LEN {
+    if role == ROLE_PROVIDER && provider_id.len() > MAX_PROVIDER_ID_LEN {
         return Err(format!("provider_id too long ({} bytes, max {MAX_PROVIDER_ID_LEN})", provider_id.len()));
     }
     Ok((role.into(), endpoint.into()))
@@ -45,7 +45,7 @@ pub fn validate_meta(meta: &BTreeMap<String, String>) -> Result<(String, String)
 /// provider for the same endpoint.
 pub fn new_provider_id() -> String {
     let mut b = [0u8; 16];
-    let _ = getrandom::fill(&mut b);
+    getrandom::fill(&mut b).expect("system random source unavailable");
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

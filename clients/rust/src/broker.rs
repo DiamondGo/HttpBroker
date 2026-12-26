@@ -1,6 +1,6 @@
 //! HttpBroker broker: pairs consumers and providers by endpoint (docs/PROTOCOL.md).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -33,11 +33,25 @@ struct Endpoint {
     consumer_yamux: HashMap<String, Session>,
     waiters: usize,
     changed: Arc<Notify>,
+    /// Provider sessions replaced by their own reconnect whose cleanup has
+    /// not run yet; that cleanup must not touch the endpoint.
+    replaced: HashSet<String>,
 }
 
 impl Endpoint {
     fn is_empty(&self) -> bool {
-        self.provider.is_none() && self.consumers.is_empty() && self.consumer_yamux.is_empty() && self.waiters == 0
+        self.provider.is_none()
+            && self.consumers.is_empty()
+            && self.consumer_yamux.is_empty()
+            && self.waiters == 0
+            && self.replaced.is_empty()
+    }
+
+    fn provider_conflict(&self, provider_id: &str) -> bool {
+        self.provider.as_ref().is_some_and(|(s, _)| {
+            provider_id.is_empty()
+                || s.meta().get(tunnelproto::META_PROVIDER_ID).map(String::as_str) != Some(provider_id)
+        })
     }
 }
 
@@ -98,10 +112,7 @@ impl Registry {
     /// endpoint has a provider and it is not the same process reconnecting
     /// (§5.1).
     fn provider_conflict(&self, name: &str, provider_id: &str) -> bool {
-        self.lock().get(name).and_then(|ep| ep.provider.as_ref()).is_some_and(|(s, _)| {
-            provider_id.is_empty()
-                || s.meta().get(tunnelproto::META_PROVIDER_ID).map(String::as_str) != Some(provider_id)
-        })
+        self.lock().get(name).is_some_and(|ep| ep.provider_conflict(provider_id))
     }
 
     /// Registers `s` as the endpoint's provider. A provider with the same
@@ -114,12 +125,15 @@ impl Registry {
         ys: Session,
     ) -> Result<Option<(SessionHandle, Session)>, String> {
         let provider_id = s.meta().get(tunnelproto::META_PROVIDER_ID).cloned().unwrap_or_default();
-        if self.provider_conflict(name, &provider_id) {
-            return Err(format!("endpoint {name:?} already has a provider"));
-        }
         let mut map = self.lock();
         let ep = get_or_create(&mut map, name)?;
+        if ep.provider_conflict(&provider_id) {
+            return Err(format!("endpoint {name:?} already has a provider"));
+        }
         let replaced = ep.provider.replace((s, ys));
+        if let Some((old, _)) = &replaced {
+            ep.replaced.insert(old.id().to_string());
+        }
         ep.changed.notify_waiters();
         Ok(replaced)
     }
@@ -129,6 +143,10 @@ impl Registry {
     fn remove_provider(&self, name: &str, session_id: &str) -> Vec<Session> {
         let mut map = self.lock();
         let Some(ep) = map.get_mut(name) else { return Vec::new() };
+        if ep.replaced.remove(session_id) {
+            delete_if_empty(&mut map, name);
+            return Vec::new();
+        }
         if ep.provider.as_ref().is_some_and(|(s, _)| s.id() != session_id) {
             return Vec::new();
         }

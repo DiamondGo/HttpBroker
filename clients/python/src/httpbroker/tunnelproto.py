@@ -40,7 +40,7 @@ def validate_meta(meta: dict[str, str]) -> tuple[str, str]:
     if len(endpoint.encode()) > MAX_ENDPOINT_NAME_LEN:
         raise ValueError(f"endpoint name too long ({len(endpoint.encode())} bytes, max {MAX_ENDPOINT_NAME_LEN})")
     provider_id = meta.get(META_PROVIDER_ID, "")
-    if len(provider_id.encode()) > MAX_PROVIDER_ID_LEN:
+    if role == ROLE_PROVIDER and len(provider_id.encode()) > MAX_PROVIDER_ID_LEN:
         raise ValueError(f"provider_id too long ({len(provider_id.encode())} bytes, max {MAX_PROVIDER_ID_LEN})")
     return role, endpoint
 

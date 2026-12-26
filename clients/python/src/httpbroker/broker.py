@@ -42,13 +42,22 @@ class Endpoint:
         self.consumer_yamux: dict[str, pollmux.Session] = {}
         self.waiters = 0
         self._changed = asyncio.Event()
+        # Provider sessions replaced by their own reconnect whose cleanup has
+        # not run yet; that cleanup must not touch the endpoint.
+        self.replaced: set[str] = set()
 
     def notify(self) -> None:
         self._changed.set()
         self._changed = asyncio.Event()
 
     def empty(self) -> bool:
-        return self.provider is None and not self.consumers and not self.consumer_yamux and self.waiters == 0
+        return (
+            self.provider is None
+            and not self.consumers
+            and not self.consumer_yamux
+            and self.waiters == 0
+            and not self.replaced
+        )
 
 
 class Registry:
@@ -94,6 +103,7 @@ class Registry:
             if self.provider_conflict(name, s.meta.get(tunnelproto.META_PROVIDER_ID, "")):
                 raise DuplicateProvider(f"endpoint {name!r} already has a provider")
             replaced = (ep.provider, ep.provider_yamux)
+            ep.replaced.add(ep.provider.id)
         ep.provider, ep.provider_yamux = s, ys
         ep.notify()
         return replaced
@@ -102,7 +112,13 @@ class Registry:
         """Clear the endpoint's provider if it is still session_id's, and
         return the consumer yamux sessions to close (§5.2)."""
         ep = self.endpoints.get(name)
-        if ep is None or (ep.provider is not None and ep.provider.id != session_id):
+        if ep is None:
+            return []
+        if session_id in ep.replaced:
+            ep.replaced.discard(session_id)
+            self._delete_if_empty(ep)
+            return []
+        if ep.provider is not None and ep.provider.id != session_id:
             return []
         ep.provider = ep.provider_yamux = None
         closing = list(ep.consumer_yamux.values())

@@ -117,6 +117,15 @@
         "role": "provider"
       },
       "status": 400
+    },
+    {
+      "name": "provider_id_ignored_for_consumer",
+      "meta": {
+        "endpoint": "ep1",
+        "provider_id": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "role": "consumer"
+      },
+      "status": 200
     }
   ]
 }

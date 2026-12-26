@@ -73,7 +73,7 @@ func ValidateMeta(meta map[string]string) (role, endpoint string, err error) {
 			"endpoint name too long (%d bytes, max %d)",
 			len(endpoint), MaxEndpointNameLen)
 	}
-	if len(meta[MetaProviderID]) > MaxProviderIDLen {
+	if role == RoleProvider && len(meta[MetaProviderID]) > MaxProviderIDLen {
 		return "", "", pollmux.StatusErrorf(http.StatusBadRequest,
 			"provider_id too long (%d bytes, max %d)",
 			len(meta[MetaProviderID]), MaxProviderIDLen)

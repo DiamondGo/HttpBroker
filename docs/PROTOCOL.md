@@ -73,7 +73,7 @@ The broker answers:
 | `role` or `endpoint` missing or empty | 400 |
 | `role` is neither `consumer` nor `provider` | 400 |
 | `endpoint` longer than 128 bytes | 400 |
-| `provider_id` longer than 64 bytes | 400 |
+| a provider's `provider_id` longer than 64 bytes | 400 |
 | a provider whose endpoint has another provider (§5.1) | 409 |
 | a consumer for a new endpoint when 1024 endpoints exist | 500 |
 | otherwise | 200, per pollmux |
