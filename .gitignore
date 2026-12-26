@@ -35,3 +35,4 @@ local/
 
 # Rust client crate build output
 clients/rust/target/
+clients/rust/target-*/

@@ -1,10 +1,13 @@
 //! httpbroker-rs {consumer,provider,broker} ...
 
 use std::net::SocketAddr;
+
+use axum::serve::ListenerExt;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use httpbroker::{Broker, BrokerConfig, BrokerOptions, Consumer, Provider};
+use pollmux::UploadPreference;
 use pollmux::server::PollMode;
 
 const USAGE: &str = "usage: httpbroker-rs {consumer,provider,broker} [flags]
@@ -22,6 +25,7 @@ consumer and provider:
   --retry-backoff SECS     initial reconnect backoff (default 1)
   --socks5-listen H:P      consumer: SOCKS5 listen address (default 127.0.0.1:1080)
   --dial-timeout SECS      provider: target dial timeout (default 10)
+  --[no-]scrub-headers     provider: strip proxy headers from HTTP requests
 broker:
   --listen H:P             default :8080
   --poll-timeout SECS      default 30
@@ -46,6 +50,7 @@ struct Flags {
     retry_backoff: Option<f64>,
     socks5_listen: Option<String>,
     dial_timeout: Option<f64>,
+    scrub_headers: Option<bool>,
     listen: Option<String>,
     poll_timeout: Option<f64>,
     session_timeout: Option<f64>,
@@ -69,6 +74,7 @@ struct Args {
     retry_backoff: f64,
     socks5_listen: String,
     dial_timeout: f64,
+    scrub_headers: bool,
     listen: String,
     poll_timeout: f64,
     session_timeout: f64,
@@ -76,6 +82,21 @@ struct Args {
     redirect_url: String,
     tls_cert: Option<String>,
     tls_key: Option<String>,
+    /// pollmux tuning from the config file: broker, then client keys.
+    /// Zero means pollmux's default.
+    coalesce_window: f64,
+    poll_buffer_size: usize,
+    max_send_bytes: usize,
+    high_water_warn: usize,
+    enable_websocket: bool,
+    enable_resume: bool,
+    resume_grace: f64,
+    poll_interval: f64,
+    poll_grace: f64,
+    upload_stream_preference: UploadPreference,
+    upload_probe_timeout: f64,
+    prefer_websocket: bool,
+    prefer_resume: bool,
 }
 
 fn parse_flags(argv: impl IntoIterator<Item = String>) -> Result<Flags, String> {
@@ -114,6 +135,8 @@ fn parse_flags(argv: impl IntoIterator<Item = String>) -> Result<Flags, String> 
             "retry-backoff" => a.retry_backoff = Some(secs(value()?)?),
             "socks5-listen" => a.socks5_listen = Some(value()?),
             "dial-timeout" => a.dial_timeout = Some(secs(value()?)?),
+            "scrub-headers" => a.scrub_headers = Some(true),
+            "no-scrub-headers" => a.scrub_headers = Some(false),
             "listen" => a.listen = Some(value()?),
             "poll-timeout" => a.poll_timeout = Some(secs(value()?)?),
             "session-timeout" => a.session_timeout = Some(secs(value()?)?),
@@ -179,6 +202,19 @@ fn resolve(f: Flags, cfg: &httpbroker::config::Config, notes: &mut Notes) -> Res
             notes.push((log::Level::Warn, "auth enabled but no token configured; authentication is off".into()));
         }
         a.token = Some(pick(f.token, token, env_token.as_deref().unwrap_or(""))).filter(|s| !s.is_empty());
+        a.coalesce_window = cfg.seconds("tunnel.coalesce_window").max(0.0);
+        a.poll_buffer_size = cfg.int("tunnel.poll_buffer_size").max(0) as usize;
+        a.max_send_bytes = cfg.int("tunnel.max_send_bytes").max(0) as usize;
+        a.high_water_warn = cfg.int("tunnel.high_water_warn").max(0) as usize;
+        a.enable_websocket = cfg.bool("tunnel.enable_websocket");
+        a.enable_resume = cfg.bool("tunnel.enable_resume");
+        a.resume_grace = cfg.seconds("tunnel.resume_grace");
+        if a.resume_grace < 0.0 {
+            return Err(format!(
+                "tunnel.resume_grace={}s must not be negative (omit it or set 0 for the default)",
+                a.resume_grace
+            ));
+        }
         return Ok(a);
     }
     a.broker_url = Some(pick(f.broker_url, cfg.str("broker.url"), "")).filter(|s| !s.is_empty());
@@ -193,6 +229,19 @@ fn resolve(f: Flags, cfg: &httpbroker::config::Config, notes: &mut Notes) -> Res
     a.retry_backoff = pick_secs(f.retry_backoff, cfg.seconds("transport.retry_backoff"), 1.0);
     a.socks5_listen = pick(f.socks5_listen, cfg.str("socks5.listen"), "127.0.0.1:1080");
     a.dial_timeout = pick_secs(f.dial_timeout, cfg.seconds("provider.dial_timeout"), 10.0);
+    a.scrub_headers = f.scrub_headers.unwrap_or(cfg.bool("provider.scrub_headers"));
+    a.poll_interval = pick_secs(None, cfg.seconds("transport.poll_interval"), 0.05);
+    a.coalesce_window = cfg.seconds("transport.coalesce_window").max(0.0);
+    a.poll_grace = cfg.seconds("transport.poll_grace").max(0.0);
+    a.upload_stream_preference = cfg.str("transport.upload_stream_preference").parse().map_err(|_| {
+        format!(
+            "transport.upload_stream_preference must be \"\", \"stream\" or \"batch\", got {:?}",
+            cfg.str("transport.upload_stream_preference")
+        )
+    })?;
+    a.upload_probe_timeout = cfg.seconds("transport.upload_probe_timeout").max(0.0);
+    a.prefer_websocket = cfg.bool("transport.prefer_websocket");
+    a.prefer_resume = cfg.bool("transport.prefer_resume");
     Ok(a)
 }
 
@@ -280,6 +329,13 @@ async fn run_broker(a: Args) -> Result<(), String> {
         status_endpoint: a.status,
         redirect_url: a.redirect_url,
         tls: a.tls_cert.is_some(),
+        coalesce_window: Duration::from_secs_f64(a.coalesce_window),
+        poll_buffer_bytes: a.poll_buffer_size,
+        max_send_bytes: a.max_send_bytes,
+        high_water_warn: a.high_water_warn,
+        enable_websocket: a.enable_websocket,
+        enable_resume: a.enable_resume,
+        resume_grace: Duration::from_secs_f64(a.resume_grace),
         ..BrokerConfig::default()
     })?;
     let _background = broker.spawn_background();
@@ -303,6 +359,11 @@ async fn run_broker(a: Args) -> Result<(), String> {
     } else {
         let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("listen {addr}: {e}"))?;
         log::info!("broker listening on http://{}", listener.local_addr().map_err(|e| e.to_string())?);
+        // As Go's net/http does: with Nagle on, each flushed WebSocket message
+        // or stream frame can wait out the peer's delayed ACK.
+        let listener = listener.tap_io(|tcp| {
+            let _ = tcp.set_nodelay(true);
+        });
         let b = broker.clone();
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
@@ -325,16 +386,27 @@ async fn run(a: Args) -> Result<(), String> {
     opts.prefer_stream = !a.batch;
     opts.accept_invalid_certs = a.insecure_skip_verify;
     opts.initial_backoff = Duration::from_secs_f64(a.retry_backoff);
+    opts.poll_interval = Duration::from_secs_f64(a.poll_interval);
+    opts.coalesce_window = Duration::from_secs_f64(a.coalesce_window);
+    opts.poll_grace = Duration::from_secs_f64(a.poll_grace);
+    opts.upload_stream_preference = a.upload_stream_preference;
+    opts.upload_probe_timeout = Duration::from_secs_f64(a.upload_probe_timeout);
+    opts.prefer_websocket = a.prefer_websocket;
+    opts.prefer_resume = a.prefer_resume;
     log::info!(
-        "{} for endpoint {:?} via {}, {} poll mode",
+        "{} for endpoint {:?} via {}, {} poll mode, upload {:?}, websocket {}, resume {}",
         a.role,
         opts.endpoint,
         opts.broker_url,
-        if a.batch { "batch" } else { "stream" }
+        if a.batch { "batch" } else { "stream" },
+        a.upload_stream_preference,
+        a.prefer_websocket,
+        a.prefer_resume
     );
     let err = if a.role == "provider" {
         let mut p = Provider::new(opts);
         p.dial_timeout = Duration::from_secs_f64(a.dial_timeout);
+        p.scrub_headers = a.scrub_headers;
         tokio::select! {
             e = p.run() => e,
             () = shutdown_signal() => return Ok(()),
@@ -434,7 +506,8 @@ mod tests {
         assert_eq!((a.poll_timeout, a.session_timeout), (45.0, 120.0));
         assert_eq!(a.redirect_url, "www.gov.cn");
         assert_eq!(a.token.as_deref(), Some("tok"));
-        assert!(notes.iter().any(|(_, m)| m.contains("tunnel.enable_resume")));
+        assert!(a.enable_resume && !a.enable_websocket);
+        assert!(notes.is_empty(), "{notes:?}");
         let a = args(&format!("broker --config={path} --listen :9 --poll-timeout 5 --token t2")).unwrap();
         assert_eq!((a.listen.as_str(), a.poll_timeout, a.token.as_deref()), (":9", 5.0, Some("t2")));
         std::fs::remove_file(path).unwrap();

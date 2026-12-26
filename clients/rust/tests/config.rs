@@ -52,23 +52,11 @@ fn refuses_what_go_refuses() {
 }
 
 #[test]
-fn unknown_and_ignored_keys() {
+fn unknown_keys_and_every_key_supported() {
     let path = root().join("docs/vectors/config/broker-full.yaml");
     let cfg = config::load(path.to_str().unwrap(), "broker").unwrap();
     assert_eq!(cfg.unknown, ["server.not_a_key"]);
-    let mut ignored = cfg.ignored();
-    ignored.sort();
-    assert_eq!(
-        ignored,
-        [
-            "tunnel.coalesce_window",
-            "tunnel.enable_resume",
-            "tunnel.enable_websocket",
-            "tunnel.max_send_bytes",
-            "tunnel.poll_buffer_size",
-            "tunnel.resume_grace"
-        ]
-    );
+    assert!(cfg.ignored().is_empty(), "{:?}", cfg.ignored());
 }
 
 #[test]
