@@ -99,7 +99,7 @@ impl Consumer {
             }
         };
         let broker =
-            relay::reconnect_loop(&self.opts, || self.opts.connect(tunnelproto::ROLE_CONSUMER), |c| self.serve(c));
+            relay::reconnect_loop(&self.opts, || self.opts.connect(tunnelproto::ROLE_CONSUMER, &[]), |c| self.serve(c));
         tokio::select! {
             e = broker => e,
             () = accept => unreachable!(),

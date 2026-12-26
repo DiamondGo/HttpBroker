@@ -546,6 +546,10 @@ broker:
 
 每个 Consumer 获得自己的 SOCKS5 端口，你可以配置不同的浏览器或配置文件使用不同的代理。
 
+### 备用 Provider
+
+一个端点同一时间只有一个 Provider。为同一端点再启动的 Provider 会被拒绝（HTTP 409）并进入待命，每 5 秒重试一次，因此第一个 Provider 停止后几秒内就会接管。Provider 在网络故障后重连时，会替换自己之前的会话，而不会断开 Consumer。
+
 ## CLI 参考
 
 ### httpbroker-broker

@@ -6,10 +6,12 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub const META_ROLE: &str = "role";
 pub const META_ENDPOINT: &str = "endpoint";
+pub const META_PROVIDER_ID: &str = "provider_id";
 pub const ROLE_CONSUMER: &str = "consumer";
 pub const ROLE_PROVIDER: &str = "provider";
 
 pub const MAX_ENDPOINT_NAME_LEN: usize = 128;
+pub const MAX_PROVIDER_ID_LEN: usize = 64;
 pub const MAX_TARGET_LEN: usize = 255;
 
 /// The connect meta a client with `role` declares (§3).
@@ -31,7 +33,20 @@ pub fn validate_meta(meta: &BTreeMap<String, String>) -> Result<(String, String)
     if endpoint.len() > MAX_ENDPOINT_NAME_LEN {
         return Err(format!("endpoint name too long ({} bytes, max {MAX_ENDPOINT_NAME_LEN})", endpoint.len()));
     }
+    let provider_id = meta.get(META_PROVIDER_ID).map(String::as_str).unwrap_or_default();
+    if provider_id.len() > MAX_PROVIDER_ID_LEN {
+        return Err(format!("provider_id too long ({} bytes, max {MAX_PROVIDER_ID_LEN})", provider_id.len()));
+    }
     Ok((role.into(), endpoint.into()))
+}
+
+/// A random provider_id. A provider draws one per process and sends it on
+/// every connect, so the broker can tell its own reconnect from a second
+/// provider for the same endpoint.
+pub fn new_provider_id() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::fill(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// The stream header for `target`: one length byte, then the address (§6.1).

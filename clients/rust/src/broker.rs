@@ -94,15 +94,34 @@ impl Registry {
         Ok(())
     }
 
-    fn set_provider(&self, name: &str, s: SessionHandle, ys: Session) -> Result<(), String> {
-        let mut map = self.lock();
-        let ep = get_or_create(&mut map, name)?;
-        if ep.provider.is_some() {
+    /// Whether a provider declaring `provider_id` would be refused: the
+    /// endpoint has a provider and it is not the same process reconnecting
+    /// (§5.1).
+    fn provider_conflict(&self, name: &str, provider_id: &str) -> bool {
+        self.lock().get(name).and_then(|ep| ep.provider.as_ref()).is_some_and(|(s, _)| {
+            provider_id.is_empty()
+                || s.meta().get(tunnelproto::META_PROVIDER_ID).map(String::as_str) != Some(provider_id)
+        })
+    }
+
+    /// Registers `s` as the endpoint's provider. A provider with the same
+    /// provider_id is replaced and returned for the caller to close;
+    /// consumers stay attached.
+    fn set_provider(
+        &self,
+        name: &str,
+        s: SessionHandle,
+        ys: Session,
+    ) -> Result<Option<(SessionHandle, Session)>, String> {
+        let provider_id = s.meta().get(tunnelproto::META_PROVIDER_ID).cloned().unwrap_or_default();
+        if self.provider_conflict(name, &provider_id) {
             return Err(format!("endpoint {name:?} already has a provider"));
         }
-        ep.provider = Some((s, ys));
+        let mut map = self.lock();
+        let ep = get_or_create(&mut map, name)?;
+        let replaced = ep.provider.replace((s, ys));
         ep.changed.notify_waiters();
-        Ok(())
+        Ok(replaced)
     }
 
     /// Clears the endpoint's provider if it is still `session_id`'s and
@@ -218,7 +237,11 @@ impl Application for BrokerApp {
         _headers: &HeaderMap,
         request: &ConnectRequest,
     ) -> Result<BTreeMap<String, String>, StatusError> {
-        tunnelproto::validate_meta(&request.meta).map_err(|e| StatusError::new(400, e))?;
+        let (role, endpoint) = tunnelproto::validate_meta(&request.meta).map_err(|e| StatusError::new(400, e))?;
+        let provider_id = request.meta.get(tunnelproto::META_PROVIDER_ID).map(String::as_str).unwrap_or_default();
+        if role == tunnelproto::ROLE_PROVIDER && self.registry.provider_conflict(&endpoint, provider_id) {
+            return Err(StatusError::new(409, format!("endpoint {endpoint:?} already has a provider")));
+        }
         Ok(BTreeMap::new())
     }
 
@@ -254,11 +277,21 @@ async fn handle_provider(registry: Arc<Registry>, session: ServerSession, endpoi
     let handle = session.handle();
     // The broker opens streams towards the provider (§4).
     let ys = Session::client(session);
-    if let Err(e) = registry.set_provider(&endpoint, handle.clone(), ys.clone()) {
-        log::error!("failed to register provider {}: {e}", handle.id());
-        ys.close().await;
-        handle.close();
-        return;
+    match registry.set_provider(&endpoint, handle.clone(), ys.clone()) {
+        Err(e) => {
+            log::error!("failed to register provider {}: {e}", handle.id());
+            ys.close().await;
+            handle.close();
+            return;
+        }
+        Ok(Some((old, old_ys))) => {
+            // Its own task then finds itself no longer registered and leaves
+            // the consumers alone (remove_provider checks the session).
+            old_ys.close().await;
+            old.close();
+            log::info!("provider {} reconnected for {endpoint:?}; replaced session {}", handle.id(), old.id());
+        }
+        Ok(None) => {}
     }
     log::info!("provider {} registered for {endpoint:?}", handle.id());
     ys.closed().await;

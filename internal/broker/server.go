@@ -321,8 +321,12 @@ func NewServer(config Config, logger *zap.Logger) *Server {
 func (s *Server) authenticateConnect(
 	r *http.Request, req pollmux.ConnectRequest,
 ) (map[string]string, error) {
-	if _, _, err := tunnelproto.ValidateMeta(req.Meta); err != nil {
+	role, endpoint, err := tunnelproto.ValidateMeta(req.Meta)
+	if err != nil {
 		return nil, err
+	}
+	if role == tunnelproto.RoleProvider && s.registry.ProviderConflict(endpoint, req.Meta[tunnelproto.MetaProviderID]) {
+		return nil, pollmux.StatusErrorf(http.StatusConflict, "endpoint %q already has a provider", endpoint)
 	}
 	return nil, nil
 }

@@ -18,6 +18,7 @@ class Provider:
     def __init__(self, opts: BrokerOptions, dial_timeout: float = 10.0) -> None:
         self.opts = opts
         self.dial_timeout = dial_timeout
+        self.provider_id = tunnelproto.new_provider_id()
 
     async def _connect(self) -> pollmux.Conn:
         o = self.opts
@@ -25,7 +26,8 @@ class Provider:
         return await pollmux.Connector(
             o.broker_url,
             auth_token=o.auth_token,
-            meta={**o.extra_meta, **tunnelproto.meta(tunnelproto.ROLE_PROVIDER, o.endpoint)},
+            meta={**o.extra_meta, **tunnelproto.meta(tunnelproto.ROLE_PROVIDER, o.endpoint),
+                  tunnelproto.META_PROVIDER_ID: self.provider_id},
             prefer_stream=o.prefer_stream,
             verify=o.verify,
         ).connect()

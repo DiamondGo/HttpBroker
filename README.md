@@ -546,6 +546,10 @@ Then start separate Consumers for each:
 
 Each Consumer gets its own SOCKS5 port, and you can configure different browsers or profiles to use different proxies.
 
+### Standby Providers
+
+An endpoint has one Provider at a time. A second Provider started for the same endpoint is refused (HTTP 409) and stands by, asking again every 5 seconds, so it takes over within seconds once the first one stops. A Provider that reconnects after a network failure replaces its own previous session without disconnecting the Consumers.
+
 ## CLI Reference
 
 ### httpbroker-broker

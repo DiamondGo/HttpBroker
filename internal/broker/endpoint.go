@@ -90,8 +90,35 @@ func (r *EndpointRegistry) deleteIfEmptyLocked(name string, ep *Endpoint) {
 	}
 }
 
-// SetProvider registers a provider session for an endpoint.
-// Returns error if a provider is already registered.
+// sameProvider reports whether two provider sessions declared the same
+// non-empty provider_id: the same provider process, reconnected.
+func sameProvider(a, b *brokerSession) bool {
+	id := a.Meta()[tunnelproto.MetaProviderID]
+	return id != "" && id == b.Meta()[tunnelproto.MetaProviderID]
+}
+
+// ProviderConflict reports whether a provider declaring providerID would be
+// refused on endpointName: the endpoint has a provider and it is not the
+// same process reconnecting (§5.1).
+func (r *EndpointRegistry) ProviderConflict(endpointName, providerID string) bool {
+	r.mu.RLock()
+	ep, ok := r.endpoints[endpointName]
+	r.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	ep.mu.RLock()
+	defer ep.mu.RUnlock()
+	if ep.ProviderSession == nil {
+		return false
+	}
+	return providerID == "" || ep.ProviderSession.Meta()[tunnelproto.MetaProviderID] != providerID
+}
+
+// SetProvider registers a provider session for an endpoint. It fails if the
+// endpoint has a provider, unless that provider declared the same
+// provider_id: then session replaces it, and the replaced session is
+// returned for the caller to close. Consumers stay attached either way.
 //
 // On success it also returns the consumers already on the endpoint whose
 // resumability differs from the provider's (see halfResumablePeersLocked),
@@ -101,25 +128,28 @@ func (r *EndpointRegistry) SetProvider(
 	endpointName string,
 	session *brokerSession,
 	yamuxSess *yamux.Session,
-) ([]*brokerSession, error) {
+) (replaced *brokerSession, mismatched []*brokerSession, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ep, err := r.getOrCreateLocked(endpointName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	ep.mu.Lock()
 	defer ep.mu.Unlock()
 
 	if ep.ProviderSession != nil {
-		return nil, fmt.Errorf("endpoint %q already has a provider", endpointName)
+		if !sameProvider(ep.ProviderSession, session) {
+			return nil, nil, fmt.Errorf("endpoint %q already has a provider", endpointName)
+		}
+		replaced = ep.ProviderSession
 	}
 
 	ep.ProviderSession = session
 	ep.ProviderYamux = yamuxSess
 
-	return halfResumablePeersLocked(ep, session), nil
+	return replaced, halfResumablePeersLocked(ep, session), nil
 }
 
 // NotifyProviderArrived broadcasts on the endpoint's cond so that any goroutines

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
+getrandom = "0.3"
 log = "0.4"
 pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", tag = "v0.1.0", features = ["server"] }
 serde_json = "1"
