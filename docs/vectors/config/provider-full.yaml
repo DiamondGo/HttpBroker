@@ -1,0 +1,17 @@
+# Every provider key, with values that exercise parsing.
+broker:
+  url: "http://127.0.0.1:8080"
+  endpoint: "office"
+  insecure_skip_verify: false
+  auth_token: "s3cret"
+
+provider:
+  scrub_headers: false
+  dial_timeout: "250ms"
+
+transport:
+  retry_backoff: "2h"
+  poll_mode: "stream"
+
+logging:
+  level: "error"

@@ -1,0 +1,334 @@
+{
+  "description": "How the Go programs read configuration files. 'files' lists each file and every key read from it (dotted paths; durations in seconds; keys the file omits have the zero value). 'invalid' is content they refuse to start with.",
+  "files": [
+    {
+      "path": "configs/broker-debug.yaml",
+      "role": "broker",
+      "values": {
+        "auth.enabled": false,
+        "auth.token": "",
+        "logging.level": "debug",
+        "server.listen": ":9090",
+        "server.status_endpoint_enabled": true,
+        "server.tls.cert_file": "",
+        "server.tls.enabled": false,
+        "server.tls.key_file": "",
+        "server.unauthorized_redirect.enabled": false,
+        "server.unauthorized_redirect.url": "",
+        "tunnel.coalesce_window": 0,
+        "tunnel.enable_resume": false,
+        "tunnel.enable_websocket": false,
+        "tunnel.high_water_warn": 0,
+        "tunnel.max_send_bytes": 0,
+        "tunnel.poll_buffer_size": 0,
+        "tunnel.poll_mode": "",
+        "tunnel.poll_timeout": 30,
+        "tunnel.resume_grace": 0,
+        "tunnel.session_timeout": 60
+      }
+    },
+    {
+      "path": "configs/broker-with-auth-example.yaml",
+      "role": "broker",
+      "values": {
+        "auth.enabled": true,
+        "auth.token": "my-secret-token-123",
+        "logging.level": "info",
+        "server.listen": ":8080",
+        "server.status_endpoint_enabled": false,
+        "server.tls.cert_file": "",
+        "server.tls.enabled": false,
+        "server.tls.key_file": "",
+        "server.unauthorized_redirect.enabled": false,
+        "server.unauthorized_redirect.url": "",
+        "tunnel.coalesce_window": 0,
+        "tunnel.enable_resume": false,
+        "tunnel.enable_websocket": false,
+        "tunnel.high_water_warn": 0,
+        "tunnel.max_send_bytes": 0,
+        "tunnel.poll_buffer_size": 0,
+        "tunnel.poll_mode": "",
+        "tunnel.poll_timeout": 30,
+        "tunnel.resume_grace": 0,
+        "tunnel.session_timeout": 60
+      }
+    },
+    {
+      "path": "configs/broker-with-redirect-example.yaml",
+      "role": "broker",
+      "values": {
+        "auth.enabled": true,
+        "auth.token": "my-secret-token-123",
+        "logging.level": "info",
+        "server.listen": ":8080",
+        "server.status_endpoint_enabled": false,
+        "server.tls.cert_file": "",
+        "server.tls.enabled": false,
+        "server.tls.key_file": "",
+        "server.unauthorized_redirect.enabled": true,
+        "server.unauthorized_redirect.url": "www.google.com",
+        "tunnel.coalesce_window": 0,
+        "tunnel.enable_resume": false,
+        "tunnel.enable_websocket": false,
+        "tunnel.high_water_warn": 0,
+        "tunnel.max_send_bytes": 0,
+        "tunnel.poll_buffer_size": 0,
+        "tunnel.poll_mode": "",
+        "tunnel.poll_timeout": 30,
+        "tunnel.resume_grace": 0,
+        "tunnel.session_timeout": 60
+      }
+    },
+    {
+      "path": "configs/broker.yaml",
+      "role": "broker",
+      "values": {
+        "auth.enabled": false,
+        "auth.token": "",
+        "logging.level": "info",
+        "server.listen": ":8080",
+        "server.status_endpoint_enabled": false,
+        "server.tls.cert_file": "",
+        "server.tls.enabled": false,
+        "server.tls.key_file": "",
+        "server.unauthorized_redirect.enabled": false,
+        "server.unauthorized_redirect.url": "",
+        "tunnel.coalesce_window": 0,
+        "tunnel.enable_resume": false,
+        "tunnel.enable_websocket": false,
+        "tunnel.high_water_warn": 0,
+        "tunnel.max_send_bytes": 0,
+        "tunnel.poll_buffer_size": 0,
+        "tunnel.poll_mode": "",
+        "tunnel.poll_timeout": 30,
+        "tunnel.resume_grace": 0,
+        "tunnel.session_timeout": 60
+      }
+    },
+    {
+      "path": "configs/consumer-debug.yaml",
+      "role": "consumer",
+      "values": {
+        "broker.auth_token": "",
+        "broker.endpoint": "test",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://127.0.0.1:9090",
+        "logging.level": "debug",
+        "socks5.listen": ":10800",
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 0,
+        "transport.poll_interval": 0.05,
+        "transport.poll_mode": "",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 5,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
+      }
+    },
+    {
+      "path": "configs/consumer-with-auth-example.yaml",
+      "role": "consumer",
+      "values": {
+        "broker.auth_token": "my-secret-token-123",
+        "broker.endpoint": "default",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://127.0.0.1:8080",
+        "logging.level": "info",
+        "socks5.listen": ":1080",
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 0,
+        "transport.poll_interval": 0.05,
+        "transport.poll_mode": "",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 5,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
+      }
+    },
+    {
+      "path": "configs/consumer.yaml",
+      "role": "consumer",
+      "values": {
+        "broker.auth_token": "",
+        "broker.endpoint": "default",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://127.0.0.1:8080",
+        "logging.level": "info",
+        "socks5.listen": ":1080",
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 0,
+        "transport.poll_interval": 0.05,
+        "transport.poll_mode": "",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 5,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
+      }
+    },
+    {
+      "path": "configs/provider-debug.yaml",
+      "role": "provider",
+      "values": {
+        "broker.auth_token": "",
+        "broker.endpoint": "test",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://127.0.0.1:9090",
+        "logging.level": "debug",
+        "provider.dial_timeout": 10,
+        "provider.scrub_headers": true,
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 0,
+        "transport.poll_interval": 0.05,
+        "transport.poll_mode": "",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 5,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
+      }
+    },
+    {
+      "path": "configs/provider-with-auth-example.yaml",
+      "role": "provider",
+      "values": {
+        "broker.auth_token": "my-secret-token-123",
+        "broker.endpoint": "default",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://127.0.0.1:8080",
+        "logging.level": "info",
+        "provider.dial_timeout": 10,
+        "provider.scrub_headers": true,
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 0,
+        "transport.poll_interval": 0.05,
+        "transport.poll_mode": "",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 5,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
+      }
+    },
+    {
+      "path": "configs/provider.yaml",
+      "role": "provider",
+      "values": {
+        "broker.auth_token": "",
+        "broker.endpoint": "default",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://127.0.0.1:8080",
+        "logging.level": "info",
+        "provider.dial_timeout": 10,
+        "provider.scrub_headers": true,
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 0,
+        "transport.poll_interval": 0.05,
+        "transport.poll_mode": "",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 5,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
+      }
+    },
+    {
+      "path": "docs/vectors/config/broker-full.yaml",
+      "role": "broker",
+      "values": {
+        "auth.enabled": true,
+        "auth.token": "s3cret",
+        "logging.level": "WARN",
+        "server.listen": "127.0.0.1:47913",
+        "server.status_endpoint_enabled": true,
+        "server.tls.cert_file": "",
+        "server.tls.enabled": false,
+        "server.tls.key_file": "",
+        "server.unauthorized_redirect.enabled": true,
+        "server.unauthorized_redirect.url": "www.example.com",
+        "tunnel.coalesce_window": 0.0005,
+        "tunnel.enable_resume": true,
+        "tunnel.enable_websocket": true,
+        "tunnel.high_water_warn": 0,
+        "tunnel.max_send_bytes": 1048576,
+        "tunnel.poll_buffer_size": 65536,
+        "tunnel.poll_mode": "batch",
+        "tunnel.poll_timeout": 90,
+        "tunnel.resume_grace": 90,
+        "tunnel.session_timeout": 180
+      }
+    },
+    {
+      "path": "docs/vectors/config/consumer-full.yaml",
+      "role": "consumer",
+      "values": {
+        "broker.auth_token": "",
+        "broker.endpoint": "1234",
+        "broker.insecure_skip_verify": true,
+        "broker.url": "https://broker.example.com/access",
+        "logging.level": "debug",
+        "socks5.listen": ":3128",
+        "transport.coalesce_window": 0.002,
+        "transport.poll_grace": 20,
+        "transport.poll_interval": 0.05,
+        "transport.poll_mode": "batch",
+        "transport.prefer_resume": true,
+        "transport.prefer_websocket": true,
+        "transport.retry_backoff": 1.5,
+        "transport.upload_probe_timeout": 15,
+        "transport.upload_stream_preference": "stream"
+      }
+    },
+    {
+      "path": "docs/vectors/config/provider-full.yaml",
+      "role": "provider",
+      "values": {
+        "broker.auth_token": "s3cret",
+        "broker.endpoint": "office",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://127.0.0.1:8080",
+        "logging.level": "error",
+        "provider.dial_timeout": 0.25,
+        "provider.scrub_headers": false,
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 0,
+        "transport.poll_interval": 0,
+        "transport.poll_mode": "stream",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 7200,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "malformed_yaml",
+      "role": "broker",
+      "content": "server: [not valid yaml\n"
+    },
+    {
+      "name": "bad_duration",
+      "role": "broker",
+      "content": "tunnel:\n  poll_timeout: fast\n"
+    },
+    {
+      "name": "bad_client_duration",
+      "role": "consumer",
+      "content": "transport:\n  retry_backoff: \"5 seconds\"\n"
+    },
+    {
+      "name": "bad_bool",
+      "role": "provider",
+      "content": "provider:\n  scrub_headers: maybe\n"
+    },
+    {
+      "name": "section_not_a_map",
+      "role": "consumer",
+      "content": "broker: http://x\n"
+    }
+  ]
+}

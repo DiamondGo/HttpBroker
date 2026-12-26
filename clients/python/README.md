@@ -29,19 +29,30 @@ batch polling only. Broker flags: `--listen`, `--poll-timeout`,
 (answer unauthorized and unknown requests with a 302), `--tls-cert` and
 `--tls-key`; see `python -m httpbroker --help`.
 
+`-c FILE` reads a config file in the Go programs' format
+([configs/](../../configs/)); flags override it, and the token falls back to
+`HTTPBROKER_TOKEN` last. Without `-c` no file is read. Keys for what this
+implementation lacks (WebSocket, resume, coalescing, header scrubbing, the
+Go transport tuning) are ignored, with an info line naming those that are
+set; unknown keys get a warning.
+
+```sh
+python -m httpbroker broker -c configs/broker.yaml
+python -m httpbroker consumer -c configs/consumer.yaml --endpoint office
+```
+
 Compared with the Go programs:
 
 - transport: the clients use batch upload with batch or streamed download;
   the broker serves batch and streamed polling, streamed upload included.
   Neither offers WebSocket or resumable sessions, and both fall back when
   the other side asks for them;
-- the provider does not scrub headers;
-- configuration is by flags only.
+- the provider does not scrub headers.
 
 ## Tests
 
 ```sh
 pip install -e './clients/python[test]'
-pytest clients/python/tests     # vectors in docs/vectors
+pytest clients/python/tests     # vectors in docs/vectors, config files included
 pytest interop                  # Go, Python and Rust against each other (needs Go and Rust)
 ```

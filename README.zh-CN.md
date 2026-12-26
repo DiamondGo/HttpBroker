@@ -625,9 +625,10 @@ httpbroker-rs consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --toke
 
 `--broker-url` 填 Broker 的基础地址，`/tunnel` 路径由客户端自动加上。Broker 还支持 `--batch`（只提供 batch 轮询）、`--poll-timeout`、`--session-timeout`、`--redirect-url`、`--tls-cert` 和 `--tls-key`；token 也可以通过 `HTTPBROKER_TOKEN` 环境变量提供。
 
+两者也能用 `-c`/`--config` 读取 Go 程序的 YAML 配置文件，例如 `httpbroker-rs broker -c configs/broker.yaml`；和 Go 一样，命令行参数优先于配置文件。它们没有默认配置路径：不加 `-c` 时只用命令行参数和内置默认值。它们不支持的功能（WebSocket、可恢复会话、合并发送、请求头清洗及其他 Go 传输调优项）对应的配置项会被接受并忽略，已设置的会在日志中列出；未知配置项会记录警告。
+
 与 Go 程序相比，Python 版和 Rust 版：
 
-- 只能用命令行参数配置，不支持 YAML；
 - 不提供也不请求 WebSocket 和可恢复会话，而是自动回退，所以配置了这两项的 Go 客户端照样能连 Python 或 Rust 的 Broker，反之亦然；
 - 客户端使用 batch 上传，下载可以是 batch 或流式；Broker 端也支持流式上传；
 - Provider 不做请求头清洗。
@@ -642,7 +643,7 @@ pytest clients/python/tests                         # Python，以及 docs/vecto
 pytest interop                                      # 各语言互测（需要 Go 和 Rust）
 ```
 
-[interop/](interop/) 会让每种 Broker（Go、Python、Rust）分别在 stream 和 batch 模式下，与所有语言的 Consumer 和 Provider 组合运行，并通过原始 HTTP 检查每种 Broker 的行为：鉴权、重定向、`/status`、Provider 替换、掉线客户端的清理。
+[interop/](interop/) 会让每种 Broker（Go、Python、Rust）分别在 stream 和 batch 模式下，与所有语言的 Consumer 和 Provider 组合运行，并通过原始 HTTP 检查每种 Broker 的行为：鉴权、重定向、`/status`、Provider 替换、掉线客户端的清理，以及所有程序都从同样的 YAML 配置文件启动。由 Go 配置加载器生成的 [docs/vectors/config.json](docs/vectors/config.json) 规定了配置文件的读取方式。
 
 ## 架构
 

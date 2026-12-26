@@ -10,6 +10,8 @@ use pollmux::server::PollMode;
 const USAGE: &str = "usage: httpbroker-rs {consumer,provider,broker} [flags]
 
 common:
+  -c, --config FILE        YAML config file in the Go programs' format (configs/*.yaml);
+                           flags override it
   --token T                bearer token (default $HTTPBROKER_TOKEN); broker: require it
   --batch                  clients: do not ask for streamed download; broker: batch polling only
   --log-level L            error, warn, info, debug or trace (default info)
@@ -29,6 +31,32 @@ broker:
   --tls-cert FILE          serve HTTPS (with --tls-key)
   --tls-key FILE";
 
+/// Command-line flags; None where a flag was not given, so the config file
+/// or the default applies.
+#[derive(Debug, Default)]
+struct Flags {
+    role: String,
+    config: Option<String>,
+    token: Option<String>,
+    batch: bool,
+    log_level: Option<String>,
+    broker_url: Option<String>,
+    endpoint: Option<String>,
+    insecure_skip_verify: bool,
+    retry_backoff: Option<f64>,
+    socks5_listen: Option<String>,
+    dial_timeout: Option<f64>,
+    listen: Option<String>,
+    poll_timeout: Option<f64>,
+    session_timeout: Option<f64>,
+    status: bool,
+    redirect_url: Option<String>,
+    tls_cert: Option<String>,
+    tls_key: Option<String>,
+}
+
+/// The settings a program runs with: flags, then the config file, then the
+/// defaults.
 #[derive(Debug, Default)]
 struct Args {
     role: String,
@@ -50,18 +78,8 @@ struct Args {
     tls_key: Option<String>,
 }
 
-fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args {
-        token: std::env::var("HTTPBROKER_TOKEN").ok().filter(|t| !t.is_empty()),
-        log_level: "info".into(),
-        retry_backoff: 1.0,
-        socks5_listen: "127.0.0.1:1080".into(),
-        dial_timeout: 10.0,
-        listen: ":8080".into(),
-        poll_timeout: 30.0,
-        session_timeout: 60.0,
-        ..Args::default()
-    };
+fn parse_flags(argv: impl IntoIterator<Item = String>) -> Result<Flags, String> {
+    let mut a = Flags::default();
     let mut it = argv.into_iter();
     while let Some(arg) = it.next() {
         if !arg.starts_with('-') {
@@ -84,40 +102,123 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         };
         match name.trim_start_matches('-') {
             "h" | "help" => return Err(String::new()),
+            "c" | "config" => a.config = Some(value()?),
             "token" => a.token = Some(value()?),
             "batch" => a.batch = true,
-            "log-level" => a.log_level = value()?,
+            "log-level" => a.log_level = Some(value()?),
             "broker-url" => a.broker_url = Some(value()?),
             "endpoint" => a.endpoint = Some(value()?),
             "insecure-skip-verify" => a.insecure_skip_verify = true,
-            "retry-backoff" => a.retry_backoff = secs(value()?)?,
-            "socks5-listen" => a.socks5_listen = value()?,
-            "dial-timeout" => a.dial_timeout = secs(value()?)?,
-            "listen" => a.listen = value()?,
-            "poll-timeout" => a.poll_timeout = secs(value()?)?,
-            "session-timeout" => a.session_timeout = secs(value()?)?,
+            "retry-backoff" => a.retry_backoff = Some(secs(value()?)?),
+            "socks5-listen" => a.socks5_listen = Some(value()?),
+            "dial-timeout" => a.dial_timeout = Some(secs(value()?)?),
+            "listen" => a.listen = Some(value()?),
+            "poll-timeout" => a.poll_timeout = Some(secs(value()?)?),
+            "session-timeout" => a.session_timeout = Some(secs(value()?)?),
             "status" => a.status = true,
-            "redirect-url" => a.redirect_url = value()?,
+            "redirect-url" => a.redirect_url = Some(value()?),
             "tls-cert" => a.tls_cert = Some(value()?),
             "tls-key" => a.tls_key = Some(value()?),
             _ => return Err(format!("unknown flag {name}")),
         }
     }
     match a.role.as_str() {
-        "broker" => {
-            if a.tls_cert.is_some() != a.tls_key.is_some() {
-                return Err("--tls-cert and --tls-key go together".into());
-            }
-        }
-        "consumer" | "provider" => {
-            if a.broker_url.is_none() || a.endpoint.is_none() {
-                return Err(format!("{} needs --broker-url and --endpoint", a.role));
-            }
-        }
-        "" => return Err("missing role".into()),
-        r => return Err(format!("unknown role {r:?}")),
+        "broker" | "consumer" | "provider" => Ok(a),
+        "" => Err("missing role".into()),
+        r => Err(format!("unknown role {r:?}")),
     }
+}
+
+/// The first non-empty of a flag and a config value, else the default.
+fn pick(flag: Option<String>, file: &str, default: &str) -> String {
+    flag.filter(|s| !s.is_empty())
+        .or_else(|| (!file.is_empty()).then(|| file.to_string()))
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn pick_secs(flag: Option<f64>, file: f64, default: f64) -> f64 {
+    flag.or_else(|| (file > 0.0).then_some(file)).unwrap_or(default)
+}
+
+/// Messages about the config file, logged once logging is set up.
+type Notes = Vec<(log::Level, String)>;
+
+fn resolve(f: Flags, cfg: &httpbroker::config::Config, notes: &mut Notes) -> Result<Args, String> {
+    let env_token = std::env::var("HTTPBROKER_TOKEN").ok().filter(|t| !t.is_empty());
+    let log_level = match f.log_level {
+        Some(l) => l,
+        None => httpbroker::config::log_level(cfg.str("logging.level"))?.to_string(),
+    };
+    let mut a = Args { role: f.role.clone(), log_level, batch: f.batch, status: f.status, ..Args::default() };
+    if f.role == "broker" {
+        let tls_on = cfg.bool("server.tls.enabled");
+        let from_file = |k: &str| if tls_on { cfg.str(k) } else { "" };
+        a.tls_cert = Some(pick(f.tls_cert, from_file("server.tls.cert_file"), "")).filter(|s| !s.is_empty());
+        a.tls_key = Some(pick(f.tls_key, from_file("server.tls.key_file"), "")).filter(|s| !s.is_empty());
+        if tls_on && (a.tls_cert.is_none() || a.tls_key.is_none()) {
+            return Err("TLS is enabled but tls.cert_file/tls.key_file are not both set".into());
+        }
+        if a.tls_cert.is_some() != a.tls_key.is_some() {
+            return Err("--tls-cert and --tls-key go together".into());
+        }
+        a.listen = pick(f.listen, cfg.str("server.listen"), ":8080");
+        a.poll_timeout = pick_secs(f.poll_timeout, cfg.seconds("tunnel.poll_timeout"), 30.0);
+        a.session_timeout = pick_secs(f.session_timeout, cfg.seconds("tunnel.session_timeout"), 60.0);
+        a.status |= cfg.bool("server.status_endpoint_enabled");
+        a.batch |= cfg.poll_mode("tunnel.poll_mode")? == "batch";
+        let redirect = if cfg.bool("server.unauthorized_redirect.enabled") {
+            cfg.str("server.unauthorized_redirect.url")
+        } else {
+            ""
+        };
+        a.redirect_url = pick(f.redirect_url, redirect, "");
+        let token = if cfg.bool("auth.enabled") { cfg.str("auth.token") } else { "" };
+        if cfg.bool("auth.enabled") && token.is_empty() {
+            notes.push((log::Level::Warn, "auth enabled but no token configured; authentication is off".into()));
+        }
+        a.token = Some(pick(f.token, token, env_token.as_deref().unwrap_or(""))).filter(|s| !s.is_empty());
+        return Ok(a);
+    }
+    a.broker_url = Some(pick(f.broker_url, cfg.str("broker.url"), "")).filter(|s| !s.is_empty());
+    a.endpoint = Some(pick(f.endpoint, cfg.str("broker.endpoint"), "")).filter(|s| !s.is_empty());
+    if a.broker_url.is_none() || a.endpoint.is_none() {
+        return Err(format!("{} needs --broker-url and --endpoint (or broker.url and broker.endpoint)", f.role));
+    }
+    a.token =
+        Some(pick(f.token, cfg.str("broker.auth_token"), env_token.as_deref().unwrap_or(""))).filter(|s| !s.is_empty());
+    a.insecure_skip_verify = f.insecure_skip_verify || cfg.bool("broker.insecure_skip_verify");
+    a.batch |= cfg.poll_mode("transport.poll_mode")? == "batch";
+    a.retry_backoff = pick_secs(f.retry_backoff, cfg.seconds("transport.retry_backoff"), 1.0);
+    a.socks5_listen = pick(f.socks5_listen, cfg.str("socks5.listen"), "127.0.0.1:1080");
+    a.dial_timeout = pick_secs(f.dial_timeout, cfg.seconds("provider.dial_timeout"), 10.0);
     Ok(a)
+}
+
+fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<(Args, Notes), String> {
+    let f = parse_flags(argv)?;
+    let mut notes = Notes::new();
+    let cfg = match &f.config {
+        Some(path) => {
+            let cfg = httpbroker::config::load(path, &f.role)?;
+            if !cfg.unknown.is_empty() {
+                notes.push((
+                    log::Level::Warn,
+                    format!("config {path}: unknown keys ignored: {}", cfg.unknown.join(", ")),
+                ));
+            }
+            let ignored = cfg.ignored();
+            if !ignored.is_empty() {
+                notes.push((
+                    log::Level::Info,
+                    format!("config {path}: not supported by the Rust implementation, ignored: {}", ignored.join(", ")),
+                ));
+            }
+            cfg
+        }
+        None => httpbroker::config::Config::empty(&f.role),
+    };
+    let a = resolve(f, &cfg, &mut notes)?;
+    Ok((a, notes))
 }
 
 /// `:8080` listens on all interfaces, like Go's net.Listen.
@@ -228,7 +329,7 @@ async fn run(a: Args) -> Result<(), String> {
             () = shutdown_signal() => return Ok(()),
         }
     } else {
-        let listener = tokio::net::TcpListener::bind(&a.socks5_listen)
+        let listener = tokio::net::TcpListener::bind(listen_addr(&a.socks5_listen)?)
             .await
             .map_err(|e| format!("listen {}: {e}", a.socks5_listen))?;
         let c = Consumer::new(opts);
@@ -241,7 +342,7 @@ async fn run(a: Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let a = match parse_args(std::env::args().skip(1)) {
+    let (a, notes) = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
             if !e.is_empty() {
@@ -260,6 +361,9 @@ fn main() -> ExitCode {
     };
     let _ = log::set_logger(&StderrLogger);
     log::set_max_level(level);
+    for (l, msg) in notes {
+        log::log!(l, "{msg}");
+    }
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
@@ -281,7 +385,7 @@ mod tests {
     use super::*;
 
     fn args(s: &str) -> Result<Args, String> {
-        parse_args(s.split_whitespace().map(String::from))
+        parse_args(s.split_whitespace().map(String::from)).map(|(a, _)| a)
     }
 
     #[test]
@@ -299,6 +403,48 @@ mod tests {
         assert!(args("nope").is_err());
         assert!(args("broker --tls-cert c").is_err());
         assert!(args("broker --poll-timeout 0").is_err());
+    }
+
+    fn write_config(name: &str, body: &str) -> String {
+        let path = std::env::temp_dir().join(format!("httpbroker-rs-test-{}-{name}.yaml", std::process::id()));
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn broker_config_file_then_flags() {
+        let path = write_config(
+            "broker",
+            "server:\n  listen: \"127.0.0.1:47913\"\n  status_endpoint_enabled: true\n  unauthorized_redirect:\n    enabled: true\n    url: www.gov.cn\ntunnel:\n  poll_timeout: 45s\n  session_timeout: 2m\n  enable_resume: true\nauth:\n  enabled: true\n  token: tok\n",
+        );
+        let (a, notes) = parse_args(["broker", "-c", &path].map(String::from)).unwrap();
+        assert_eq!(a.listen, "127.0.0.1:47913");
+        assert!(a.status && !a.batch);
+        assert_eq!((a.poll_timeout, a.session_timeout), (45.0, 120.0));
+        assert_eq!(a.redirect_url, "www.gov.cn");
+        assert_eq!(a.token.as_deref(), Some("tok"));
+        assert!(notes.iter().any(|(_, m)| m.contains("tunnel.enable_resume")));
+        let a = args(&format!("broker --config={path} --listen :9 --poll-timeout 5 --token t2")).unwrap();
+        assert_eq!((a.listen.as_str(), a.poll_timeout, a.token.as_deref()), (":9", 5.0, Some("t2")));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn client_config_file() {
+        let path = write_config(
+            "consumer",
+            "broker:\n  url: https://b.example/access\n  endpoint: theft\n  auth_token: tok\nsocks5:\n  listen: \":3128\"\ntransport:\n  retry_backoff: 5s\n  poll_mode: batch\n",
+        );
+        let a = args(&format!("consumer -c {path}")).unwrap();
+        assert_eq!(a.broker_url.as_deref(), Some("https://b.example/access"));
+        assert_eq!(a.endpoint.as_deref(), Some("theft"));
+        assert_eq!((a.socks5_listen.as_str(), a.retry_backoff, a.batch), (":3128", 5.0, true));
+        assert_eq!(a.token.as_deref(), Some("tok"));
+        assert!(
+            args(&format!("provider -c {path} --endpoint other")).is_ok_and(|a| a.endpoint.as_deref() == Some("other"))
+        );
+        std::fs::remove_file(path).unwrap();
+        assert!(args("consumer -c /nonexistent/x.yaml").is_err());
     }
 
     #[test]

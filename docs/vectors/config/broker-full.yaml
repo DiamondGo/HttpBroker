@@ -1,0 +1,31 @@
+# Every broker key, with values that exercise parsing.
+server:
+  listen: "127.0.0.1:47913"
+  tls:
+    enabled: false
+    cert_file: ""
+    key_file:
+  status_endpoint_enabled: true
+  unauthorized_redirect:
+    enabled: true
+    url: "www.example.com"
+  not_a_key: 1          # unknown keys are ignored
+
+tunnel:
+  poll_timeout: "1m30s"
+  session_timeout: "3m"
+  coalesce_window: "500us"
+  poll_buffer_size: 65536
+  max_send_bytes: 1048576
+  high_water_warn: 0
+  poll_mode: "batch"
+  enable_websocket: true
+  enable_resume: true
+  resume_grace: "1.5m"
+
+auth:
+  enabled: true
+  token: "s3cret"
+
+logging:
+  level: "WARN"
