@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
 	"github.com/DiamondGo/pollmux"
 	"go.uber.org/zap"
 )
@@ -168,7 +169,7 @@ func (r *Relay) HandleConsumer(session *brokerSession) {
 }
 
 // bridgeStream handles a single consumer yamux stream:
-//  1. Read target address from stream (format: 1 byte length + host:port string)
+//  1. Read the target header (tunnelproto.ReadTarget)
 //  2. Wait for a provider yamux session — indefinitely, but cancels if the
 //     consumer yamux session closes (sessionDone fires). This handles the
 //     "consumer connects before provider" case: the browser request is held
@@ -184,25 +185,14 @@ func (r *Relay) bridgeStream(
 	defer consumerStream.Close()
 
 	// Step 1: Read target address from consumer stream.
-	addrLenBuf := make([]byte, 1)
-	if _, err := io.ReadFull(consumerStream, addrLenBuf); err != nil {
-		r.logger.Error("failed to read address length from consumer stream",
+	targetAddr, err := tunnelproto.ReadTarget(consumerStream)
+	if err != nil {
+		r.logger.Error("failed to read target from consumer stream",
 			zap.String("endpoint", endpointName),
 			zap.Error(err),
 		)
 		return
 	}
-
-	addrLen := int(addrLenBuf[0])
-	addrBuf := make([]byte, addrLen)
-	if _, err := io.ReadFull(consumerStream, addrBuf); err != nil {
-		r.logger.Error("failed to read address from consumer stream",
-			zap.String("endpoint", endpointName),
-			zap.Error(err),
-		)
-		return
-	}
-	targetAddr := string(addrBuf)
 
 	r.logger.Debug("bridging stream",
 		zap.String("endpoint", endpointName),
@@ -256,10 +246,7 @@ func (r *Relay) bridgeStream(
 	defer providerStream.Close()
 
 	// Step 4: Write target address to the provider stream.
-	header := make([]byte, 1+addrLen)
-	header[0] = byte(addrLen)
-	copy(header[1:], addrBuf)
-	if _, err := providerStream.Write(header); err != nil {
+	if err := tunnelproto.WriteTarget(providerStream, targetAddr); err != nil {
 		r.logger.Error("failed to write address to provider stream",
 			zap.String("endpoint", endpointName),
 			zap.String("target", targetAddr),

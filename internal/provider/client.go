@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
 	"github.com/DiamondGo/pollmux"
 	"go.uber.org/zap"
 	"go.uber.org/zap/exp/zapslog"
@@ -89,12 +90,9 @@ func (c *Client) Run(ctx context.Context) error {
 				zap.String("endpoint", c.config.Endpoint),
 			)
 			connector := &pollmux.Connector{
-				BaseURL:   c.config.BrokerURL,
-				AuthToken: c.config.AuthToken,
-				Meta: map[string]string{
-					"role":     "provider",
-					"endpoint": c.config.Endpoint,
-				},
+				BaseURL:                c.config.BrokerURL,
+				AuthToken:              c.config.AuthToken,
+				Meta:                   tunnelproto.Meta(tunnelproto.RoleProvider, c.config.Endpoint),
 				PollInterval:           c.config.PollInterval,
 				CoalesceWindow:         c.config.CoalesceWindow,
 				InsecureSkipVerify:     c.config.InsecureSkipVerify,

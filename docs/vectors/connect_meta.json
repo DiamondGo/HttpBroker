@@ -1,0 +1,95 @@
+{
+  "description": "Connect meta validation by the broker. 'meta' is the connect request's meta object (null: omitted); 'status' is the connect response status with authentication disabled.",
+  "spec": "docs/PROTOCOL.md §3",
+  "cases": [
+    {
+      "name": "consumer",
+      "meta": {
+        "endpoint": "ep1",
+        "role": "consumer"
+      },
+      "status": 200
+    },
+    {
+      "name": "provider",
+      "meta": {
+        "endpoint": "ep1",
+        "role": "provider"
+      },
+      "status": 200
+    },
+    {
+      "name": "extra_keys_ignored",
+      "meta": {
+        "client": "x",
+        "endpoint": "ep1",
+        "role": "consumer"
+      },
+      "status": 200
+    },
+    {
+      "name": "endpoint_max_length",
+      "meta": {
+        "endpoint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "role": "consumer"
+      },
+      "status": 200
+    },
+    {
+      "name": "endpoint_too_long",
+      "meta": {
+        "endpoint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "role": "consumer"
+      },
+      "status": 400
+    },
+    {
+      "name": "meta_omitted",
+      "meta": null,
+      "status": 400
+    },
+    {
+      "name": "meta_empty",
+      "meta": {},
+      "status": 400
+    },
+    {
+      "name": "role_missing",
+      "meta": {
+        "endpoint": "ep1"
+      },
+      "status": 400
+    },
+    {
+      "name": "endpoint_missing",
+      "meta": {
+        "role": "provider"
+      },
+      "status": 400
+    },
+    {
+      "name": "endpoint_empty",
+      "meta": {
+        "endpoint": "",
+        "role": "consumer"
+      },
+      "status": 400
+    },
+    {
+      "name": "role_unknown",
+      "meta": {
+        "endpoint": "ep1",
+        "role": "admin"
+      },
+      "status": 400
+    },
+    {
+      "name": "role_wrong_case",
+      "meta": {
+        "endpoint": "ep1",
+        "role": "Consumer"
+      },
+      "status": 400
+    }
+  ]
+}

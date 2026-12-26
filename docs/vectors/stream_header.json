@@ -1,0 +1,69 @@
+{
+  "description": "Target header: one length byte, then the host:port bytes. 'encode' gives a target and its exact header, or error when a sender must refuse it. 'decode' gives the first bytes of a stream; a reader yields target and leaves remaining_hex unread, or reports an error when the stream ends inside the header.",
+  "spec": "docs/PROTOCOL.md §6.1",
+  "encode": [
+    {
+      "name": "domain",
+      "target": "example.com:443",
+      "hex": "0f6578616d706c652e636f6d3a343433"
+    },
+    {
+      "name": "ipv4",
+      "target": "192.0.2.1:80",
+      "hex": "0c3139322e302e322e313a3830"
+    },
+    {
+      "name": "ipv6",
+      "target": "[2001:db8::1]:8443",
+      "hex": "125b323030313a6462383a3a315d3a38343433"
+    },
+    {
+      "name": "localhost",
+      "target": "localhost:22",
+      "hex": "0c6c6f63616c686f73743a3232"
+    },
+    {
+      "name": "empty",
+      "target": "",
+      "hex": "00"
+    },
+    {
+      "name": "max_length",
+      "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1234",
+      "hex": "ff616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161613a31323334"
+    },
+    {
+      "name": "too_long",
+      "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1234",
+      "error": true
+    }
+  ],
+  "decode": [
+    {
+      "name": "header_only",
+      "hex": "0f6578616d706c652e636f6d3a343433",
+      "target": "example.com:443"
+    },
+    {
+      "name": "header_then_payload",
+      "hex": "0c3139322e302e322e313a3830474554202f20485454502f312e310d0a",
+      "target": "192.0.2.1:80",
+      "remaining_hex": "474554202f20485454502f312e310d0a"
+    },
+    {
+      "name": "empty_target_then_payload",
+      "hex": "0078",
+      "remaining_hex": "78"
+    },
+    {
+      "name": "no_bytes",
+      "hex": "",
+      "error": true
+    },
+    {
+      "name": "truncated_address",
+      "hex": "0f6578616d706c65",
+      "error": true
+    }
+  ]
+}

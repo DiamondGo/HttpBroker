@@ -88,6 +88,10 @@ The Consumer runs a local SOCKS5 server. When your browser makes a request throu
 
 The Provider can optionally strip proxy-revealing headers (`X-Forwarded-For`, `Via`, `Proxy-Authorization`, etc.) from HTTP requests before forwarding them.
 
+### Wire Protocol
+
+The tunnel protocol between Consumer, Broker and Provider is specified in [docs/PROTOCOL.md](docs/PROTOCOL.md), with test vectors in [docs/vectors/](docs/vectors/). It sits on the [pollmux wire protocol](https://github.com/DiamondGo/pollmux-spec), so a Consumer or Provider written in another language interoperates with these binaries by following the two specifications.
+
 ## NAT Traversal & Intranet Penetration
 
 HttpBroker excels at **NAT traversal** and **intranet penetration** scenarios where traditional VPN or direct connections are impractical:
