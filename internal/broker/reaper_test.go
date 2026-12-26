@@ -441,11 +441,18 @@ func TestClosedSessionsLeaveTheStore(t *testing.T) {
 		PollTimeout:    500 * time.Millisecond,
 		SessionTimeout: 1500 * time.Millisecond,
 		EnableResume:   true,
+		// Long enough that the unpolled replacement outlives the test.
+		ResumeGrace: time.Minute,
 	}, zap.NewNop())
 	ts := httptest.NewServer(srv.httpSrv.Handler)
 	t.Cleanup(ts.Close)
 	stop := pollmux.StartSweeper(srv.store, srv.pcfg, srv.hooks)
 	t.Cleanup(stop)
+	t.Cleanup(func() {
+		for _, s := range srv.store.All() {
+			pollmux.CloseSession(srv.store, srv.hooks, s, pollmux.ReasonServerClose)
+		}
+	})
 
 	connect := func() string {
 		resp, err := http.Post(ts.URL+"/tunnel/connect", "application/json", strings.NewReader(
@@ -458,8 +465,11 @@ func TestClosedSessionsLeaveTheStore(t *testing.T) {
 		var out struct {
 			SessionID string `json:"session_id"`
 		}
-		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&out) != nil {
-			t.Fatalf("connect status %d", resp.StatusCode)
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&out) != nil || out.SessionID == "" {
+			t.Fatalf("connect status %d, session_id %q", resp.StatusCode, out.SessionID)
+		}
+		if _, ok := srv.store.Get(out.SessionID); !ok {
+			t.Fatalf("session %s not in the store after connect", out.SessionID)
 		}
 		return out.SessionID
 	}
