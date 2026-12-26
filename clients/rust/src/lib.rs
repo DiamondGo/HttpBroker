@@ -3,6 +3,7 @@
 //! The wire protocol is docs/PROTOCOL.md in the HttpBroker repository.
 
 pub mod broker;
+pub mod config;
 pub mod consumer;
 pub mod provider;
 pub mod relay;

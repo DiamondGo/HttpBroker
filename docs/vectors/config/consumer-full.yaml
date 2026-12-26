@@ -1,0 +1,23 @@
+# Every consumer key, with values that exercise parsing.
+broker:
+  url: "https://broker.example.com/access"
+  endpoint: 1234        # a number: read as the string "1234"
+  insecure_skip_verify: true
+  auth_token:           # empty: no token
+
+socks5:
+  listen: ":3128"
+
+transport:
+  poll_interval: "50ms"
+  retry_backoff: "1.5s"
+  coalesce_window: "2ms"
+  poll_mode: "batch"
+  poll_grace: "20s"
+  upload_stream_preference: "stream"
+  upload_probe_timeout: "15s"
+  prefer_websocket: true
+  prefer_resume: true
+
+logging:
+  level: debug

@@ -93,9 +93,11 @@ class Cluster:
     """One broker and the clients attached to it, as child processes."""
 
     def __init__(self, bins: dict, workdir: Path, broker: str, mode: str, token: str = "",
-                 redirect_url: str = ""):
+                 redirect_url: str = "", config_files: bool = False):
+        """With config_files, the Python and Rust programs read the same YAML
+        config files as the Go ones instead of flags."""
         self.bins, self.workdir, self.broker, self.mode = bins, workdir, broker, mode
-        self.token, self.redirect_url = token, redirect_url
+        self.token, self.redirect_url, self.config_files = token, redirect_url, config_files
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.procs: list[subprocess.Popen] = []
@@ -120,7 +122,7 @@ class Cluster:
 
     def start_broker(self) -> None:
         name = f"{self.broker}-broker"
-        if self.broker == "go":
+        if self.broker == "go" or self.config_files:
             auth = f"auth:\n  enabled: true\n  token: {self.token}\n" if self.token else ""
             redirect = (f"  unauthorized_redirect:\n    enabled: true\n    url: \"{self.redirect_url}\"\n"
                         if self.redirect_url else "")
@@ -129,7 +131,8 @@ class Cluster:
                 f"tunnel:\n  poll_timeout: 5s\n  session_timeout: 15s\n  poll_mode: {self.mode}\n"
                 f"{auth}logging:\n  level: debug\n"
             ))
-            self._spawn(name, [str(self.bins["go"] / "broker"), "-c", cfg])
+            cmd = [str(self.bins["go"] / "broker")] if self.broker == "go" else [*self._native(self.broker), "broker"]
+            self._spawn(name, [*cmd, "-c", cfg])
         else:
             args = [*self._native(self.broker), "broker", "--listen", f"127.0.0.1:{self.port}", "--status",
                     "--poll-timeout", "5", "--session-timeout", "15", "--log-level", "debug"]
@@ -142,14 +145,16 @@ class Cluster:
             self._spawn(name, args)
         wait_port(self.port)
 
-    def _go_client(self, role: str, endpoint: str, extra: str, transport: str = "") -> subprocess.Popen:
-        name = f"go-{role}-{endpoint}"
+    def _go_client(self, role: str, endpoint: str, extra: str, transport: str = "",
+                   impl: str = "go") -> subprocess.Popen:
+        name = f"{impl}-{role}-{endpoint}"
         cfg = self._config(name, (
             f"broker:\n  url: {self.url}\n  endpoint: {endpoint}\n  auth_token: \"{self.token}\"\n"
             f"{extra}transport:\n  poll_interval: 0s\n  retry_backoff: 500ms\n  poll_mode: {self.mode}\n"
             f"{transport}logging:\n  level: debug\n"
         ))
-        return self._spawn(name, [str(self.bins["go"] / role), "-c", cfg])
+        cmd = [str(self.bins["go"] / role)] if impl == "go" else [*self._native(impl), role]
+        return self._spawn(name, [*cmd, "-c", cfg])
 
     def _native_client(self, impl: str, role: str, endpoint: str, extra: list[str]) -> subprocess.Popen:
         args = [*self._native(impl), role, "--broker-url", self.url, "--endpoint", endpoint,
@@ -161,16 +166,16 @@ class Cluster:
         return self._spawn(f"{impl}-{role}-{endpoint}", args)
 
     def provider(self, impl: str, endpoint: str = "ep", transport: str = "") -> subprocess.Popen:
-        if impl == "go":
+        if impl == "go" or self.config_files:
             return self._go_client("provider", endpoint, "provider:\n  scrub_headers: false\n  dial_timeout: 5s\n",
-                                   transport)
+                                   transport, impl)
         return self._native_client(impl, "provider", endpoint, ["--dial-timeout", "5"])
 
     def consumer(self, impl: str, endpoint: str = "ep", transport: str = "") -> int:
         """Starts a consumer; its SOCKS5 port, once listening."""
         socks = free_port()
-        if impl == "go":
-            self._go_client("consumer", endpoint, f"socks5:\n  listen: \"127.0.0.1:{socks}\"\n", transport)
+        if impl == "go" or self.config_files:
+            self._go_client("consumer", endpoint, f"socks5:\n  listen: \"127.0.0.1:{socks}\"\n", transport, impl)
         else:
             self._native_client(impl, "consumer", endpoint, ["--socks5-listen", f"127.0.0.1:{socks}"])
         wait_port(socks)
@@ -449,6 +454,36 @@ def test_auth_tunnel(make_cluster, broker, impl):
     async def body():
         async with echo_server() as echo:
             await round_trip(socks, echo, 10_000)
+
+    run(body)
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+@pytest.mark.parametrize("mode", ["stream", "batch"])
+def test_config_files(make_cluster, broker, mode):
+    """Every program started from a config file in the Go programs' format,
+    with auth and redirect, each role in a different language."""
+    c = make_cluster(broker, mode, token="s3cret", redirect_url="/away", config_files=True)
+    c.provider(_next(broker))
+    socks = c.consumer(_next(broker, 2))
+    c.wait_endpoint()
+    status, headers, _ = c.request("POST", "/tunnel/connect", "{}")
+    assert (status, headers.get("location")) == (302, "/away")
+    req = {"protocol_version": 1, "prefer_stream_mode": True,
+           "meta": {"role": "consumer", "endpoint": "probe"}}
+    status, _, body = c.request("POST", "/tunnel/connect", json.dumps(req),
+                                {"Content-Type": "application/json", "Authorization": "Bearer s3cret"})
+    assert status == 200, body
+    hello = json.loads(body)
+    assert (hello["poll_mode"], hello["limits"]["poll_timeout_ms"]) == (mode, 5000)
+    native_logs = [*c.workdir.glob("*-[pr][ys]-consumer-*.log"), *c.workdir.glob("*-[pr][ys]-provider-*.log")]
+    assert native_logs
+    for log in native_logs:
+        assert f"{mode} poll mode" in log.read_text(), log.name
+
+    async def body():
+        async with echo_server() as echo:
+            await round_trip(socks, echo, 100_000)
 
     run(body)
 

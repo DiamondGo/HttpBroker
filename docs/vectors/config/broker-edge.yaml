@@ -1,0 +1,25 @@
+# Scalars read by yaml.v3's rules and converted by mapstructure's weak typing.
+server:
+  listen: 0755                  # octal, as in YAML 1.1: "493"
+  status_endpoint_enabled: 2.5  # numbers are true unless zero
+  tls:
+    cert_file: 1:30             # a string (90 in YAML 1.1)
+    key_file: 1e3               # a float, as a string "1000"
+  unauthorized_redirect:
+    enabled: True
+    url: true                   # booleans as strings are "1" and "0"
+tunnel:
+  poll_timeout: 1.9             # a number is nanoseconds, a float truncated
+  session_timeout: 3_000_000_000
+  coalesce_window: true         # 1ns
+  poll_buffer_size: -2.7
+  max_send_bytes: "0x10"
+  high_water_warn: 0o17
+  poll_mode: "0755"
+  resume_grace: 0.123456789123456789123456789s
+auth:
+  token: 0b101
+defaults: &defaults
+  level: debug
+logging:
+  <<: *defaults

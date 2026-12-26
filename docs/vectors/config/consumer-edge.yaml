@@ -1,0 +1,17 @@
+broker:
+  url: 'https://b.example:8443/x'
+  endpoint: 0x1F
+  insecure_skip_verify: "t"
+  auth_token: .5
+socks5:
+  listen: 1_000
+transport:
+  retry_backoff: -1.5s
+  poll_interval: 2562047h
+  poll_grace: 9223372036854775807
+  upload_probe_timeout: "-9223372036854775808ns"
+  upload_stream_preference: 2001-13-45  # not a date, so a string
+  prefer_websocket: 0
+  poll_mode: stream
+logging:
+  level: ~
