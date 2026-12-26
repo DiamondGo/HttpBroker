@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import secrets
+
 META_ROLE = "role"
 META_ENDPOINT = "endpoint"
+META_PROVIDER_ID = "provider_id"
 ROLE_CONSUMER = "consumer"
 ROLE_PROVIDER = "provider"
 
 MAX_ENDPOINT_NAME_LEN = 128
+MAX_PROVIDER_ID_LEN = 64
 MAX_TARGET_LEN = 255
 
 
@@ -19,6 +23,13 @@ def meta(role: str, endpoint: str) -> dict[str, str]:
     return {META_ROLE: role, META_ENDPOINT: endpoint}
 
 
+def new_provider_id() -> str:
+    """A random provider_id. A provider draws one per process and sends it on
+    every connect, so the broker can tell its own reconnect from a second
+    provider for the same endpoint."""
+    return secrets.token_hex(16)
+
+
 def validate_meta(meta: dict[str, str]) -> tuple[str, str]:
     """The broker's check of connect meta (§3); ValueError means 400."""
     role, endpoint = meta.get(META_ROLE, ""), meta.get(META_ENDPOINT, "")
@@ -28,6 +39,9 @@ def validate_meta(meta: dict[str, str]) -> tuple[str, str]:
         raise ValueError(f"role must be 'consumer' or 'provider', got {role!r}")
     if len(endpoint.encode()) > MAX_ENDPOINT_NAME_LEN:
         raise ValueError(f"endpoint name too long ({len(endpoint.encode())} bytes, max {MAX_ENDPOINT_NAME_LEN})")
+    provider_id = meta.get(META_PROVIDER_ID, "")
+    if role == ROLE_PROVIDER and len(provider_id.encode()) > MAX_PROVIDER_ID_LEN:
+        raise ValueError(f"provider_id too long ({len(provider_id.encode())} bytes, max {MAX_PROVIDER_ID_LEN})")
     return role, endpoint
 
 

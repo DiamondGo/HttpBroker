@@ -10,6 +10,10 @@ use tokio::net::TcpStream;
 
 use crate::tunnelproto;
 
+/// How often a provider refused because its endpoint has another provider
+/// (409) asks again, without backing off further: it stands by to take over.
+const CONFLICT_RETRY: Duration = Duration::from_secs(5);
+
 /// How a consumer or provider reaches the broker.
 #[derive(Debug, Clone)]
 pub struct BrokerOptions {
@@ -35,13 +39,16 @@ impl BrokerOptions {
         }
     }
 
-    pub(crate) async fn connect(&self, role: &str) -> Result<Conn, Error> {
+    pub(crate) async fn connect(&self, role: &str, extra: &[(&str, &str)]) -> Result<Conn, Error> {
         log::info!("connecting to broker {} as {role} for {:?}", self.broker_url, self.endpoint);
         let mut c = Connector::new(&self.broker_url)
             .prefer_stream(self.prefer_stream)
             .danger_accept_invalid_certs(self.accept_invalid_certs);
         for (k, v) in tunnelproto::meta(role, &self.endpoint) {
             c = c.meta(k, v);
+        }
+        for (k, v) in extra {
+            c = c.meta(*k, *v);
         }
         if let Some(t) = &self.auth_token {
             c = c.auth_token(t);
@@ -55,7 +62,8 @@ impl BrokerOptions {
 /// `serve` returns whether the transport failed. A failure backs off
 /// (doubling up to max_backoff, reset once a connection has stayed up 5 s);
 /// a session the far side ended while the transport was healthy is retried
-/// after 0.5 s. A protocol version mismatch stops the loop.
+/// after 0.5 s, and a provider refused with 409 every 5 s. A protocol version
+/// mismatch stops the loop.
 pub async fn reconnect_loop<C, CF, S, SF>(opts: &BrokerOptions, mut connect: C, mut serve: S) -> Error
 where
     C: FnMut() -> CF,
@@ -69,6 +77,14 @@ where
         let conn = match connect().await {
             Ok(c) => c,
             Err(e @ Error::ProtocolVersion(_)) => return e,
+            Err(Error::Connect { status: 409, .. }) => {
+                log::warn!(
+                    "endpoint {:?} already has another provider; standing by, retrying in {CONFLICT_RETRY:?}",
+                    opts.endpoint
+                );
+                tokio::time::sleep(CONFLICT_RETRY).await;
+                continue;
+            }
             Err(e) => {
                 log::warn!("connect to broker failed: {e}; retrying in {backoff:?}");
                 tokio::time::sleep(backoff).await;

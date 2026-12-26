@@ -1,5 +1,5 @@
 {
-  "description": "Connect meta validation by the broker. 'meta' is the connect request's meta object (null: omitted); 'status' is the connect response status with authentication disabled.",
+  "description": "Connect meta validation by the broker. 'meta' is the connect request's meta object (null: omitted); 'status' is the connect response status with authentication disabled. Each accepted provider case uses its own endpoint, so cases can run against one broker.",
   "spec": "docs/PROTOCOL.md §3",
   "cases": [
     {
@@ -90,6 +90,42 @@
         "role": "Consumer"
       },
       "status": 400
+    },
+    {
+      "name": "provider_id",
+      "meta": {
+        "endpoint": "ep2",
+        "provider_id": "0123456789abcdef0123456789abcdef",
+        "role": "provider"
+      },
+      "status": 200
+    },
+    {
+      "name": "provider_id_max_length",
+      "meta": {
+        "endpoint": "ep3",
+        "provider_id": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "role": "provider"
+      },
+      "status": 200
+    },
+    {
+      "name": "provider_id_too_long",
+      "meta": {
+        "endpoint": "ep1",
+        "provider_id": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "role": "provider"
+      },
+      "status": 400
+    },
+    {
+      "name": "provider_id_ignored_for_consumer",
+      "meta": {
+        "endpoint": "ep1",
+        "provider_id": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "role": "consumer"
+      },
+      "status": 200
     }
   ]
 }

@@ -2,7 +2,10 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/DiamondGo/HttpBroker/internal/tunnelproto"
@@ -53,20 +56,34 @@ type Config struct {
 	PreferResume bool
 }
 
+// conflictRetry is how often a provider refused because its endpoint has
+// another provider (409) asks again, without backing off further: it stands
+// by to take over as soon as the other one is gone.
+const conflictRetry = 5 * time.Second
+
 // Client is the provider client.
 type Client struct {
-	config  Config
-	handler *StreamHandler
-	logger  *zap.Logger
+	config     Config
+	handler    *StreamHandler
+	logger     *zap.Logger
+	providerID string
 }
 
 // NewClient creates a new provider Client.
 func NewClient(config Config, logger *zap.Logger) *Client {
 	return &Client{
-		config:  config,
-		handler: NewStreamHandler(config.DialTimeout, config.ScrubHeaders, logger),
-		logger:  logger,
+		config:     config,
+		handler:    NewStreamHandler(config.DialTimeout, config.ScrubHeaders, logger),
+		logger:     logger,
+		providerID: tunnelproto.NewProviderID(),
 	}
+}
+
+// isProviderConflict reports whether a connect was refused because the
+// endpoint has another provider. pollmux reports a refused connect's status
+// only in its error text.
+func isProviderConflict(err error) bool {
+	return err != nil && strings.Contains(err.Error(), fmt.Sprintf("connect returned status %d", http.StatusConflict))
 }
 
 // preferStreamMode reports whether pollMode should make the client ask the
@@ -76,6 +93,12 @@ func NewClient(config Config, logger *zap.Logger) *Client {
 // against an older broker.
 func preferStreamMode(pollMode string) bool {
 	return pollMode != pollmux.PollModeBatch
+}
+
+func (c *Client) meta() map[string]string {
+	m := tunnelproto.Meta(tunnelproto.RoleProvider, c.config.Endpoint)
+	m[tunnelproto.MetaProviderID] = c.providerID
+	return m
 }
 
 // Run connects to the broker and accepts streams, reconnecting with backoff
@@ -92,7 +115,7 @@ func (c *Client) Run(ctx context.Context) error {
 			connector := &pollmux.Connector{
 				BaseURL:                c.config.BrokerURL,
 				AuthToken:              c.config.AuthToken,
-				Meta:                   tunnelproto.Meta(tunnelproto.RoleProvider, c.config.Endpoint),
+				Meta:                   c.meta(),
 				PollInterval:           c.config.PollInterval,
 				CoalesceWindow:         c.config.CoalesceWindow,
 				InsecureSkipVerify:     c.config.InsecureSkipVerify,
@@ -104,7 +127,21 @@ func (c *Client) Run(ctx context.Context) error {
 				PreferResume:           c.config.PreferResume,
 				Logger:                 slogger,
 			}
-			return connector.Connect(ctx)
+			for {
+				conn, err := connector.Connect(ctx)
+				if !isProviderConflict(err) {
+					return conn, err
+				}
+				c.logger.Warn("endpoint already has another provider; standing by",
+					zap.String("endpoint", c.config.Endpoint),
+					zap.Duration("retry_in", conflictRetry),
+				)
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(conflictRetry):
+				}
+			}
 		},
 		Serve: func(ctx context.Context, conn pollmux.Conn) pollmux.Outcome {
 			// Provider connection: broker opens streams TO the provider, so

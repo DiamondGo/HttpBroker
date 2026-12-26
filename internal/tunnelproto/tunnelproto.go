@@ -7,6 +7,8 @@
 package tunnelproto
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,8 +19,9 @@ import (
 
 // Connect meta keys and the roles a session may declare.
 const (
-	MetaRole     = "role"
-	MetaEndpoint = "endpoint"
+	MetaRole       = "role"
+	MetaEndpoint   = "endpoint"
+	MetaProviderID = "provider_id"
 
 	RoleConsumer = "consumer"
 	RoleProvider = "provider"
@@ -27,6 +30,9 @@ const (
 // MaxEndpointNameLen is the longest endpoint name, in bytes, the broker
 // accepts.
 const MaxEndpointNameLen = 128
+
+// MaxProviderIDLen is the longest provider_id, in bytes, the broker accepts.
+const MaxProviderIDLen = 64
 
 // MaxTargetLen is the longest target address, in bytes, a stream header can
 // carry: its length prefix is one byte.
@@ -39,6 +45,15 @@ var ErrTargetTooLong = errors.New("tunnelproto: target address too long")
 // Meta returns the connect meta a client with the given role declares.
 func Meta(role, endpoint string) map[string]string {
 	return map[string]string{MetaRole: role, MetaEndpoint: endpoint}
+}
+
+// NewProviderID returns a random provider_id. A provider draws one per
+// process and sends it on every connect, so the broker can tell its own
+// reconnect from a second provider for the same endpoint.
+func NewProviderID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // ValidateMeta checks the connect meta the broker requires and returns the
@@ -57,6 +72,11 @@ func ValidateMeta(meta map[string]string) (role, endpoint string, err error) {
 		return "", "", pollmux.StatusErrorf(http.StatusBadRequest,
 			"endpoint name too long (%d bytes, max %d)",
 			len(endpoint), MaxEndpointNameLen)
+	}
+	if role == RoleProvider && len(meta[MetaProviderID]) > MaxProviderIDLen {
+		return "", "", pollmux.StatusErrorf(http.StatusBadRequest,
+			"provider_id too long (%d bytes, max %d)",
+			len(meta[MetaProviderID]), MaxProviderIDLen)
 	}
 	return role, endpoint, nil
 }

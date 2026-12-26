@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,17 +61,19 @@ func (s *Server) waitingStreams(endpoint string) int {
 // consumer is the yamux client, a provider the yamux server (§4).
 func dialHop(t *testing.T, url, role, endpoint string) (pollmux.Conn, *yamux.Session) {
 	t.Helper()
+	return dialHopMeta(t, url, map[string]string{"role": role, "endpoint": endpoint})
+}
+
+func dialHopMeta(t *testing.T, url string, meta map[string]string) (pollmux.Conn, *yamux.Session) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := (&pollmux.Connector{
-		BaseURL: url,
-		Meta:    map[string]string{"role": role, "endpoint": endpoint},
-	}).Connect(ctx)
+	conn, err := (&pollmux.Connector{BaseURL: url, Meta: meta}).Connect(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	newSession := pollmux.ClientSession
-	if role == "provider" {
+	if meta["role"] == "provider" {
 		newSession = pollmux.ServerSession
 	}
 	sess, err := newSession(conn)
@@ -225,10 +228,19 @@ func TestProtocolConsumerBeforeProvider(t *testing.T) {
 
 // TestProtocolDuplicateProvider covers §5.1.
 func TestProtocolDuplicateProvider(t *testing.T) {
-	url, _ := startProtocolBroker(t)
-	_, first := dialHop(t, url, "provider", "dup")
-	_, second := dialHop(t, url, "provider", "dup")
-	waitClosed(t, "the duplicate provider's session", second)
+	url, srv := startProtocolBroker(t)
+	_, first := dialHopMeta(t, url, map[string]string{"role": "provider", "endpoint": "dup", "provider_id": "a"})
+	waitFor(t, 5*time.Second, "provider registered", func() bool { return srv.registry.HasProvider("dup") })
+	for _, id := range []string{"", "b"} {
+		meta := map[string]string{"role": "provider", "endpoint": "dup"}
+		if id != "" {
+			meta["provider_id"] = id
+		}
+		_, err := (&pollmux.Connector{BaseURL: url, Meta: meta}).Connect(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "status 409") {
+			t.Fatalf("second provider (provider_id %q) connect = %v, want 409", id, err)
+		}
+	}
 
 	_, consumer := dialHop(t, url, "consumer", "dup")
 	st, err := consumer.OpenStream()
@@ -238,6 +250,34 @@ func TestProtocolDuplicateProvider(t *testing.T) {
 	defer st.Close()
 	st.Write(append([]byte{5}, "x:123"...))
 	acceptStream(t, first)
+}
+
+// TestProtocolProviderReconnect covers §5.1: a provider reconnecting with
+// its provider_id replaces its previous session; consumers stay attached and
+// reach it.
+func TestProtocolProviderReconnect(t *testing.T) {
+	url, srv := startProtocolBroker(t)
+	meta := map[string]string{"role": "provider", "endpoint": "re", "provider_id": "same"}
+	_, old := dialHopMeta(t, url, meta)
+	_, consumer := dialHop(t, url, "consumer", "re")
+	waitFor(t, 5*time.Second, "provider and consumer registered", func() bool {
+		return srv.registry.HasProvider("re") && srv.registry.ConsumerCount("re") == 1
+	})
+
+	_, replacement := dialHopMeta(t, url, meta)
+	waitClosed(t, "the replaced provider session", old)
+	st, err := consumer.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.Write(append([]byte{5}, "x:123"...))
+	acceptStream(t, replacement)
+	select {
+	case <-consumer.CloseChan():
+		t.Fatal("the consumer was closed by its provider's reconnect")
+	default:
+	}
 }
 
 // TestProtocolProviderDeparture covers §5.2.

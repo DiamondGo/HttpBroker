@@ -415,10 +415,15 @@ func TestRejectedDuplicateProviderDoesNotWarnHalfResumable(t *testing.T) {
 	connectResumableTestSession(t, ts, "consumer", ep)
 
 	// A non-resumable duplicate provider: refused, and must stay silent.
-	connectTestSession(t, ts, "provider", ep)
-	waitFor(t, 2*time.Second, "duplicate provider refused", func() bool {
-		return logs.FilterMessageSnippet("failed to register provider").Len() == 1
-	})
+	resp, err := http.Post(ts.URL+"/tunnel/connect", "application/json",
+		strings.NewReader(`{"protocol_version":1,"meta":{"role":"provider","endpoint":"`+ep+`"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate provider connect status %d, want 409", resp.StatusCode)
+	}
 	if n := logs.FilterMessageSnippet("tunnel is only half resumable").Len(); n != 0 {
 		t.Fatalf("a refused duplicate provider must not trigger the half-resumable warning, got %d", n)
 	}

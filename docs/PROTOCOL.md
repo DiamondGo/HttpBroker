@@ -1,6 +1,6 @@
 # HttpBroker tunnel protocol
 
-Revision **1.0.0** (tag `protocol-v1.0.0`).
+Revision **1.1.0** (tag `protocol-v1.1.0`).
 
 This document specifies HttpBroker's application protocol: what consumers,
 providers and the broker say to each other on top of a pollmux connection.
@@ -56,7 +56,14 @@ carry:
 | `role` | `"consumer"` or `"provider"` |
 | `endpoint` | endpoint name, 1 to 128 bytes |
 
-Other `meta` keys are ignored and echoed back, as pollmux specifies.
+A provider SHOULD also send:
+
+| Key | Value |
+|---|---|
+| `provider_id` | at most 64 bytes, drawn at random once per provider process and sent on every connect (the implementations here use 16 random bytes in hex) |
+
+A consumer's `provider_id` is ignored. Other `meta` keys are ignored and
+echoed back, as pollmux specifies.
 
 The broker answers:
 
@@ -66,6 +73,8 @@ The broker answers:
 | `role` or `endpoint` missing or empty | 400 |
 | `role` is neither `consumer` nor `provider` | 400 |
 | `endpoint` longer than 128 bytes | 400 |
+| a provider's `provider_id` longer than 64 bytes | 400 |
+| a provider whose endpoint has another provider (§5.1) | 409 |
 | a consumer for a new endpoint when 1024 endpoints exist | 500 |
 | otherwise | 200, per pollmux |
 
@@ -73,7 +82,7 @@ All other connect rules, including negotiation, are pollmux's.
 
 A provider's connect is accepted **before** its registration is attempted
 (§5.1), so a connect that answers 200 does not mean the provider is
-registered.
+registered: two providers connecting at once may both be accepted.
 
 ## 4. yamux roles
 
@@ -94,19 +103,34 @@ recipient.
 
 ### 5.1 Provider registration
 
-When a provider session is set up, the broker registers it as the
-endpoint's provider. If the endpoint already has a provider, or creating the
-endpoint would exceed 1024 endpoints, registration fails and the broker
-closes the new session; the provider sees its session end (pollmux 410 or
-Gone) shortly after a successful connect. The existing provider is not
-affected.
+A provider connecting to an endpoint that already has a provider is refused
+with 409, unless both declare the same non-empty `provider_id`. The existing
+provider is not affected.
 
-A provider whose session keeps ending right after connecting SHOULD back
-off before reconnecting, since another provider holds the endpoint.
+When a provider session is set up, the broker registers it as the
+endpoint's provider:
+
+- If the endpoint's provider declared the same non-empty `provider_id`, it
+  is the same provider reconnecting (for example after a network failure
+  the broker has not noticed yet). The new session **replaces** the old
+  one, and the broker closes the old session. Consumers stay attached and
+  their later streams go to the new session; streams on the old session
+  end with it. §5.2 does not apply to a replaced session.
+- Otherwise, if the endpoint already has a provider (a race the connect
+  check did not catch) or creating the endpoint would exceed 1024
+  endpoints, registration fails and the broker closes the new session; the
+  provider sees its session end (pollmux 410 or Gone) shortly after a
+  successful connect. The existing provider is not affected.
+
+A provider refused with 409 SHOULD keep reconnecting at a modest fixed
+interval (the implementations here use 5 s), so that it stands by and takes
+over once the endpoint's provider leaves. A provider whose session keeps
+ending right after connecting SHOULD back off before reconnecting.
 
 ### 5.2 Provider departure
 
-When a registered provider's session ends, whatever the reason, the broker
+When a registered provider's session ends, whatever the reason, unless it
+was replaced (§5.1), the broker
 closes the yamux session of **every consumer** on that endpoint, which
 closes their pollmux sessions too. Consumers see their session end and
 reconnect. This is how a consumer learns that the provider went away.
@@ -252,3 +276,13 @@ implementation pins one of these tags and copies `docs/vectors/` from it.
 A change that an older peer could not interoperate with would require a new
 `meta` key advertising it, defaulting to the behaviour described here when
 absent.
+
+### Revision history
+
+- **1.1.0**: `provider_id` connect meta; a second provider is refused with
+  409 at connect instead of being closed after it; a provider reconnecting
+  with its `provider_id` replaces its old session without disconnecting
+  consumers. Peers of 1.0.0 interoperate: a provider without `provider_id`
+  is treated as before except that it sees 409 instead of a closed session,
+  which 1.0.0 clients handle as a failed connect and back off.
+- **1.0.0**: first revision.

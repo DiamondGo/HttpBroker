@@ -42,13 +42,22 @@ class Endpoint:
         self.consumer_yamux: dict[str, pollmux.Session] = {}
         self.waiters = 0
         self._changed = asyncio.Event()
+        # Provider sessions replaced by their own reconnect whose cleanup has
+        # not run yet; that cleanup must not touch the endpoint.
+        self.replaced: set[str] = set()
 
     def notify(self) -> None:
         self._changed.set()
         self._changed = asyncio.Event()
 
     def empty(self) -> bool:
-        return self.provider is None and not self.consumers and not self.consumer_yamux and self.waiters == 0
+        return (
+            self.provider is None
+            and not self.consumers
+            and not self.consumer_yamux
+            and self.waiters == 0
+            and not self.replaced
+        )
 
 
 class Registry:
@@ -73,18 +82,43 @@ class Registry:
     def add_consumer(self, name: str, s: ServerSession) -> None:
         self.get_or_create(name).consumers[s.id] = s
 
-    def set_provider(self, name: str, s: ServerSession, ys: pollmux.Session) -> None:
+    def provider_conflict(self, name: str, provider_id: str) -> bool:
+        """Whether a provider declaring provider_id would be refused: the
+        endpoint has a provider and it is not the same process reconnecting
+        (§5.1)."""
+        ep = self.endpoints.get(name)
+        if ep is None or ep.provider is None:
+            return False
+        return not provider_id or ep.provider.meta.get(tunnelproto.META_PROVIDER_ID) != provider_id
+
+    def set_provider(
+        self, name: str, s: ServerSession, ys: pollmux.Session
+    ) -> tuple[ServerSession, pollmux.Session] | None:
+        """Register s as the endpoint's provider. A provider with the same
+        provider_id is replaced and returned for the caller to close;
+        consumers stay attached."""
         ep = self.get_or_create(name)
+        replaced = None
         if ep.provider is not None:
-            raise DuplicateProvider(f"endpoint {name!r} already has a provider")
+            if self.provider_conflict(name, s.meta.get(tunnelproto.META_PROVIDER_ID, "")):
+                raise DuplicateProvider(f"endpoint {name!r} already has a provider")
+            replaced = (ep.provider, ep.provider_yamux)
+            ep.replaced.add(ep.provider.id)
         ep.provider, ep.provider_yamux = s, ys
         ep.notify()
+        return replaced
 
     def remove_provider(self, name: str, session_id: str) -> list[pollmux.Session]:
         """Clear the endpoint's provider if it is still session_id's, and
         return the consumer yamux sessions to close (§5.2)."""
         ep = self.endpoints.get(name)
-        if ep is None or (ep.provider is not None and ep.provider.id != session_id):
+        if ep is None:
+            return []
+        if session_id in ep.replaced:
+            ep.replaced.discard(session_id)
+            self._delete_if_empty(ep)
+            return []
+        if ep.provider is not None and ep.provider.id != session_id:
             return []
         ep.provider = ep.provider_yamux = None
         closing = list(ep.consumer_yamux.values())
@@ -325,10 +359,15 @@ class Broker:
     # ---- pollmux hooks ----
 
     async def _authenticate(self, _request: web.Request, req: dict[str, Any]) -> None:
+        meta = req.get("meta") or {}
         try:
-            tunnelproto.validate_meta(req.get("meta") or {})
+            role, endpoint = tunnelproto.validate_meta(meta)
         except ValueError as e:
             raise StatusError(400, str(e)) from None
+        if role == tunnelproto.ROLE_PROVIDER and self.registry.provider_conflict(
+            endpoint, meta.get(tunnelproto.META_PROVIDER_ID, "")
+        ):
+            raise StatusError(409, f"endpoint {endpoint!r} already has a provider")
 
     def _spawn(self, coro) -> None:
         t = asyncio.create_task(coro)
@@ -356,11 +395,18 @@ class Broker:
         # The broker opens streams towards the provider (§4).
         ys = pollmux.client_session(s)
         try:
-            self.registry.set_provider(endpoint, s, ys)
+            replaced = self.registry.set_provider(endpoint, s, ys)
         except (DuplicateProvider, EndpointLimit) as e:
             log.error("failed to register provider %s: %s", s.id, e)
             await ys.close()
             return
+        if replaced is not None:
+            old, old_ys = replaced
+            # Its own handler then finds itself no longer registered and
+            # leaves the consumers alone (remove_provider checks the session).
+            await old_ys.close()
+            await old.close()
+            log.info("provider %s reconnected for %r; replaced session %s", s.id, endpoint, old.id)
         log.info("provider %s registered for %r", s.id, endpoint)
         try:
             await ys.wait_closed()

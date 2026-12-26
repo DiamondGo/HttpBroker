@@ -15,6 +15,10 @@ log = logging.getLogger("httpbroker")
 
 COPY_CHUNK = 64 << 10
 
+# How often a provider refused because its endpoint has another provider
+# (409) asks again, without backing off further: it stands by to take over.
+CONFLICT_RETRY = 5.0
+
 
 async def pump(stream: pollmux.Stream, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Relay a yamux stream and a TCP connection until both directions end.
@@ -76,7 +80,7 @@ async def reconnect_loop(
     A transport failure backs off (doubling up to max_backoff, reset once a
     connection has stayed up 5 s); a session the far side ended while the
     transport was healthy is retried after 0.5 s. A protocol version error
-    stops the loop.
+    stops the loop. A provider refused with 409 retries every 5 s.
     """
     backoff = opts.initial_backoff
     while True:
@@ -85,6 +89,16 @@ async def reconnect_loop(
             conn = await connect()
         except pollmux.ProtocolVersionError:
             raise
+        except pollmux.ConnectError as e:
+            if e.status != 409:
+                log.warning("connect to broker failed: %s; retrying in %.1fs", e, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, opts.max_backoff)
+                continue
+            log.warning("endpoint %r already has another provider; standing by, retrying in %.0fs",
+                        opts.endpoint, CONFLICT_RETRY)
+            await asyncio.sleep(CONFLICT_RETRY)
+            continue
         except Exception as e:
             log.warning("connect to broker failed: %s; retrying in %.1fs", e, backoff)
             await asyncio.sleep(backoff)

@@ -520,17 +520,58 @@ def test_status(make_cluster, broker):
 
 
 @pytest.mark.parametrize("broker", IMPLS)
-def test_duplicate_provider_closed(make_cluster, broker):
-    """§5.1: a second provider for an endpoint is closed; the first stays."""
+def test_duplicate_provider_refused(make_cluster, broker):
+    """§5.1: a second provider for an endpoint is refused with 409, whether
+    it declares no provider_id or a different one; the first stays."""
     c = make_cluster(broker)
-    meta = {"role": "provider", "endpoint": "ep"}
-    first = c.connect(meta)[1]["session_id"]
-    second = c.connect(meta)
-    assert second[0] == 200
+    first = c.connect({"role": "provider", "endpoint": "ep", "provider_id": "a"})[1]["session_id"]
+    eventually(lambda: c.endpoint("ep").get("has_provider"), 5, "provider registered")
+    assert c.connect({"role": "provider", "endpoint": "ep"})[0] == 409
+    assert c.connect({"role": "provider", "endpoint": "ep", "provider_id": "b"})[0] == 409
+    assert c.connect({"role": "provider", "endpoint": "ep", "provider_id": "x" * 65})[0] == 400
+    assert c.request("POST", f"/tunnel/{first}/poll", b"", {"X-Send-Only": "true"})[0] == 200
+    assert c.status()["total_sessions"] == 1
+
+
+@pytest.mark.parametrize("broker", IMPLS)
+def test_provider_reconnect_takes_over(make_cluster, broker):
+    """§5.1: a provider reconnecting with its provider_id replaces its old
+    session; consumers stay attached."""
+    c = make_cluster(broker)
+    meta = {"role": "provider", "endpoint": "ep", "provider_id": "a"}
+    old = c.connect(meta)[1]["session_id"]
+    consumer = c.connect({"role": "consumer", "endpoint": "ep"})[1]["session_id"]
+    eventually(lambda: c.endpoint("ep").get("has_provider"), 5, "provider registered")
+    status, body = c.connect(meta)
+    assert status == 200
     send_only = {"X-Send-Only": "true"}
-    eventually(lambda: c.request("POST", f"/tunnel/{second[1]['session_id']}/poll", b"", send_only)[0] == 410,
-               5, "duplicate provider closed")
-    assert c.request("POST", f"/tunnel/{first}/poll", b"", send_only)[0] == 200
+    eventually(lambda: c.request("POST", f"/tunnel/{old}/poll", b"", send_only)[0] == 410, 5, "old session closed")
+    assert c.request("POST", f"/tunnel/{body['session_id']}/poll", b"", send_only)[0] == 200
+    assert c.request("POST", f"/tunnel/{consumer}/poll", b"", send_only)[0] == 200
+    ep = c.endpoint("ep")
+    assert ep.get("has_provider") and ep.get("consumer_count") == 1
+
+
+@pytest.mark.parametrize("standby", IMPLS)
+def test_standby_provider_takes_over(make_cluster, standby):
+    """A second provider for an endpoint stands by on 409 and serves once
+    the first is gone. Broker, first provider and standby differ in language."""
+    c = make_cluster(_next(standby))
+    first = c.provider(_next(standby, 2))
+    socks = c.consumer(standby)
+    c.wait_endpoint()
+    c.provider(standby)
+
+    async def body():
+        async with echo_server() as echo:
+            await round_trip(socks, echo, 10_000)
+            time.sleep(1)
+            assert c.status()["total_sessions"] == 2
+            first.terminate()
+            first.wait(5)
+            await round_trip_eventually(socks, echo, 10_000, timeout=eviction_bound(c.broker) + 15)
+
+    run(body)
 
 
 @pytest.mark.parametrize("broker", IMPLS)

@@ -139,7 +139,8 @@ func genStreamHeader() any {
 func genConnectMeta() any {
 	f := ConnectMetaFile{
 		Description: "Connect meta validation by the broker. 'meta' is the connect request's meta object " +
-			"(null: omitted); 'status' is the connect response status with authentication disabled.",
+			"(null: omitted); 'status' is the connect response status with authentication disabled. " +
+			"Each accepted provider case uses its own endpoint, so cases can run against one broker.",
 		Spec: "docs/PROTOCOL.md §3",
 	}
 	for _, c := range []struct {
@@ -158,6 +159,14 @@ func genConnectMeta() any {
 		{"endpoint_empty", Meta(RoleConsumer, "")},
 		{"role_unknown", Meta("admin", "ep1")},
 		{"role_wrong_case", Meta("Consumer", "ep1")},
+		{"provider_id", map[string]string{MetaRole: RoleProvider, MetaEndpoint: "ep2",
+			MetaProviderID: "0123456789abcdef0123456789abcdef"}},
+		{"provider_id_max_length", map[string]string{MetaRole: RoleProvider, MetaEndpoint: "ep3",
+			MetaProviderID: strings.Repeat("p", MaxProviderIDLen)}},
+		{"provider_id_too_long", map[string]string{MetaRole: RoleProvider, MetaEndpoint: "ep1",
+			MetaProviderID: strings.Repeat("p", MaxProviderIDLen+1)}},
+		{"provider_id_ignored_for_consumer", map[string]string{MetaRole: RoleConsumer, MetaEndpoint: "ep1",
+			MetaProviderID: strings.Repeat("p", MaxProviderIDLen+1)}},
 	} {
 		status := 200
 		if _, _, err := ValidateMeta(c.meta); err != nil {

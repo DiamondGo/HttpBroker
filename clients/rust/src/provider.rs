@@ -12,16 +12,19 @@ use crate::tunnelproto;
 pub struct Provider {
     pub opts: BrokerOptions,
     pub dial_timeout: Duration,
+    provider_id: String,
 }
 
 impl Provider {
     pub fn new(opts: BrokerOptions) -> Provider {
-        Provider { opts, dial_timeout: Duration::from_secs(10) }
+        Provider { opts, dial_timeout: Duration::from_secs(10), provider_id: tunnelproto::new_provider_id() }
     }
 
     /// Serves until the broker speaks another protocol version.
     pub async fn run(&self) -> Error {
-        relay::reconnect_loop(&self.opts, || self.opts.connect(tunnelproto::ROLE_PROVIDER), |c| self.serve(c)).await
+        let extra = [(tunnelproto::META_PROVIDER_ID, self.provider_id.as_str())];
+        relay::reconnect_loop(&self.opts, || self.opts.connect(tunnelproto::ROLE_PROVIDER, &extra), |c| self.serve(c))
+            .await
     }
 
     async fn serve(&self, conn: Conn) -> bool {

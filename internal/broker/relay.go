@@ -86,7 +86,7 @@ func (r *Relay) HandleProvider(session *brokerSession) {
 	}()
 
 	// Register the provider with its yamux session.
-	mismatched, err := r.registry.SetProvider(session.Endpoint, session, yamuxSess)
+	replaced, mismatched, err := r.registry.SetProvider(session.Endpoint, session, yamuxSess)
 	if err != nil {
 		r.logger.Error("failed to register provider",
 			zap.String("session_id", session.ID),
@@ -96,6 +96,16 @@ func (r *Relay) HandleProvider(session *brokerSession) {
 		return
 	}
 	registered = true
+	if replaced != nil {
+		// Its HandleProvider then finds itself no longer registered and
+		// leaves the consumers alone (RemoveProvider checks the session).
+		replaced.Close()
+		r.logger.Info("provider reconnected; replaced its previous session",
+			zap.String("session_id", session.ID),
+			zap.String("replaced_session_id", replaced.ID),
+			zap.String("endpoint", session.Endpoint),
+		)
+	}
 	warnIfHalfResumable(r.logger, session, mismatched)
 
 	// Notify any bridgeStream goroutines waiting for a provider to arrive.
