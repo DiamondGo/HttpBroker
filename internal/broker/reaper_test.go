@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DiamondGo/pollmux"
 	"github.com/gorilla/mux"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -426,5 +427,60 @@ func TestRejectedDuplicateProviderDoesNotWarnHalfResumable(t *testing.T) {
 	}
 	if n := logs.FilterMessageSnippet("tunnel is only half resumable").Len(); n != 0 {
 		t.Fatalf("a refused duplicate provider must not trigger the half-resumable warning, got %d", n)
+	}
+}
+
+// TestClosedSessionsLeaveTheStore covers sessions the broker closes itself
+// by closing their yamux session: a provider replaced by its own reconnect
+// and a duplicate provider that lost the registration race. They must leave
+// the pollmux store once the session timeout has passed (pollmux v0.2.5);
+// before, every one of them stayed for the life of the broker.
+func TestClosedSessionsLeaveTheStore(t *testing.T) {
+	srv := NewServer(Config{
+		ListenAddr:     "127.0.0.1:0",
+		PollTimeout:    500 * time.Millisecond,
+		SessionTimeout: 1500 * time.Millisecond,
+		EnableResume:   true,
+		// Long enough that the unpolled replacement outlives the test.
+		ResumeGrace: time.Minute,
+	}, zap.NewNop())
+	ts := httptest.NewServer(srv.httpSrv.Handler)
+	t.Cleanup(ts.Close)
+	stop := pollmux.StartSweeper(srv.store, srv.pcfg, srv.hooks)
+	t.Cleanup(stop)
+	t.Cleanup(func() {
+		for _, s := range srv.store.All() {
+			pollmux.CloseSession(srv.store, srv.hooks, s, pollmux.ReasonServerClose)
+		}
+	})
+
+	connect := func() string {
+		resp, err := http.Post(ts.URL+"/tunnel/connect", "application/json", strings.NewReader(
+			`{"protocol_version":1,"meta":{"role":"provider","endpoint":"ep","provider_id":"p1"},`+
+				`"prefer_stream_mode":true,"prefer_stream_upload":true,"prefer_resume":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			SessionID string `json:"session_id"`
+		}
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&out) != nil || out.SessionID == "" {
+			t.Fatalf("connect status %d, session_id %q", resp.StatusCode, out.SessionID)
+		}
+		if _, ok := srv.store.Get(out.SessionID); !ok {
+			t.Fatalf("session %s not in the store after connect", out.SessionID)
+		}
+		return out.SessionID
+	}
+	old := connect()
+	waitFor(t, time.Second, "provider registered", func() bool { return srv.registry.HasProvider("ep") })
+	replacement := connect()
+	waitFor(t, 10*time.Second, "replaced session forgotten", func() bool {
+		_, ok := srv.store.Get(old)
+		return !ok
+	})
+	if _, ok := srv.store.Get(replacement); !ok {
+		t.Fatal("the replacement session is gone too")
 	}
 }

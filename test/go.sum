@@ -1,5 +1,5 @@
-github.com/DiamondGo/pollmux v0.2.4 h1:BkV7U4BnokS6hZVJCIntVIjrEOMHId3hT+MBLK0cwE0=
-github.com/DiamondGo/pollmux v0.2.4/go.mod h1:NTnsxxc1ayW9f0gdUr160544aPC6i7xJGfoOXd3M560=
+github.com/DiamondGo/pollmux v0.2.5 h1:SOSk6P0wJrzXjjaZrfiDXGGc0bztpJgKtbztxxbqYnc=
+github.com/DiamondGo/pollmux v0.2.5/go.mod h1:NTnsxxc1ayW9f0gdUr160544aPC6i7xJGfoOXd3M560=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
