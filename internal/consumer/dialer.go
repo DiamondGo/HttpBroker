@@ -42,6 +42,11 @@ type tcpAddrConn struct {
 func (c *tcpAddrConn) LocalAddr() net.Addr  { return &net.TCPAddr{IP: net.IPv4zero} }
 func (c *tcpAddrConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.IPv4zero} }
 
+// CloseWrite half-closes the tunnel stream. go-socks5's Proxy calls it when
+// the SOCKS client's side reaches EOF; a yamux stream's Close sends FIN and
+// keeps reading, which is exactly a half-close (docs/PROTOCOL.md §6.5).
+func (c *tcpAddrConn) CloseWrite() error { return c.Conn.Close() }
+
 // TunnelDialer is a custom dialer for go-socks5.
 // Each SOCKS5 CONNECT request opens a new yamux stream to the broker.
 type TunnelDialer struct {

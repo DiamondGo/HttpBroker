@@ -2,8 +2,10 @@ package broker
 
 import (
 	"testing"
+	"time"
 
 	"github.com/DiamondGo/pollmux"
+	"github.com/hashicorp/yamux"
 )
 
 // testSession builds a pollmux Session carrying only an ID — enough for the
@@ -170,4 +172,33 @@ func endpointNameFor(i int) string {
 		name[l], name[r] = name[r], name[l]
 	}
 	return string(name)
+}
+
+// TestWaitForProviderSeesConcurrentArrival races a provider's arrival
+// against a waiter: the waiter must never sleep through the broadcast.
+func TestWaitForProviderSeesConcurrentArrival(t *testing.T) {
+	ys := &yamux.Session{}
+	for i := 0; i < 5000; i++ {
+		r := NewEndpointRegistry()
+		done := make(chan struct{})
+		got := make(chan bool, 1)
+		go func() {
+			_, ok := r.WaitForProvider("ep", done)
+			got <- ok
+		}()
+		prov := &brokerSession{Session: &pollmux.Session{ID: "prov"}, Role: "provider", Endpoint: "ep"}
+		if _, err := r.SetProvider("ep", prov, ys); err != nil {
+			t.Fatal(err)
+		}
+		r.NotifyProviderArrived("ep")
+		select {
+		case ok := <-got:
+			if !ok {
+				t.Fatalf("iteration %d: WaitForProvider gave up", i)
+			}
+		case <-time.After(2 * time.Second):
+			close(done)
+			t.Fatalf("iteration %d: WaitForProvider missed the provider's arrival", i)
+		}
+	}
 }

@@ -247,16 +247,10 @@ def test_tunnel(gobin, tmp_path, consumer, provider, mode):
     run(gobin, tmp_path, mode, body)
 
 
-HALF_CLOSE_PAIRS = [("py", "go"), ("py", "py")]
-
-
 @pytest.mark.parametrize("mode", ["stream", "batch"])
-@pytest.mark.parametrize(
-    "consumer,provider", HALF_CLOSE_PAIRS, ids=[f"{c}-consumer-{p}-provider" for c, p in HALF_CLOSE_PAIRS]
-)
+@pytest.mark.parametrize("consumer,provider", PAIRS, ids=[f"{c}-consumer-{p}-provider" for c, p in PAIRS])
 def test_half_close(gobin, tmp_path, consumer, provider, mode):
-    """§6.5. The Go consumer does not pass a client's half-close on, so only
-    the Python consumer is tested here."""
+    """§6.5: a client's half-close crosses the tunnel and the reply still arrives."""
 
     async def body(h):
         socks = await start_pair(h, consumer, provider)
