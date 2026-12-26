@@ -14,6 +14,7 @@
 - 📡 **HTTP 长轮询传输** — 使用 HTTP 长轮询维护持久隧道 — 兼容大多数企业代理服务器
 - 🔐 **隐私保护** — DNS 查询在 Provider 端解析，向本地 DNS 隐藏你的浏览目的地
 - 🔑 **SSH 隧道支持** — 通过代理隧道传输 SSH 连接，访问 NAT/防火墙后的远程服务器
+- 🧩 **Go、Python、Rust** — Broker、Consumer、Provider 三个角色都有三种语言的实现，任意组合都能互通，见 [Python 与 Rust 实现](#python-与-rust-实现)
 
 ## 使用场景
 
@@ -597,6 +598,47 @@ broker:
       --scrub-headers             从 HTTP 请求中清除代理请求头（默认 false）
   -h, --help                      httpbroker-provider 的帮助
 ```
+
+## Python 与 Rust 实现
+
+除了 Go 程序，本仓库还有 Python 版（[clients/python](clients/python)，基于 [pollmux-py](https://github.com/DiamondGo/pollmux-py)）和 Rust 版（[clients/rust](clients/rust)，基于 [pollmux-rs](https://github.com/DiamondGo/pollmux-rs)）的 Broker、Consumer、Provider。它们都实现了 [docs/PROTOCOL.md](docs/PROTOCOL.md)，所以任一语言的 Broker 都能配合任一语言的 Consumer 和 Provider。两者参数相同：
+
+```bash
+# Python
+pip install ./clients/python
+python -m httpbroker broker --listen :8080 --token "$TOKEN" --status
+python -m httpbroker provider --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN"
+python -m httpbroker consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN" \
+    --socks5-listen 127.0.0.1:1080
+
+# Rust
+cargo install --path clients/rust
+httpbroker-rs broker --listen :8080 --token "$TOKEN" --status
+httpbroker-rs provider --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN"
+httpbroker-rs consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN" \
+    --socks5-listen 127.0.0.1:1080
+```
+
+`--broker-url` 填 Broker 的基础地址，`/tunnel` 路径由客户端自动加上。Broker 还支持 `--batch`（只提供 batch 轮询）、`--poll-timeout`、`--session-timeout`、`--redirect-url`、`--tls-cert` 和 `--tls-key`；token 也可以通过 `HTTPBROKER_TOKEN` 环境变量提供。
+
+与 Go 程序相比，Python 版和 Rust 版：
+
+- 只能用命令行参数配置，不支持 YAML；
+- 不提供也不请求 WebSocket 和可恢复会话，而是自动回退，所以配置了这两项的 Go 客户端照样能连 Python 或 Rust 的 Broker，反之亦然；
+- 客户端使用 batch 上传，下载可以是 batch 或流式；Broker 端也支持流式上传；
+- Provider 不做请求头清洗。
+
+### 测试
+
+```bash
+go test ./...                                       # Go
+cd clients/rust && cargo test                       # Rust
+pip install -e './clients/python[test]'
+pytest clients/python/tests                         # Python，以及 docs/vectors 中的测试向量
+pytest interop                                      # 各语言互测（需要 Go 和 Rust）
+```
+
+[interop/](interop/) 会让每种 Broker（Go、Python、Rust）分别在 stream 和 batch 模式下，与所有语言的 Consumer 和 Provider 组合运行，并通过原始 HTTP 检查每种 Broker 的行为：鉴权、重定向、`/status`、Provider 替换、掉线客户端的清理。
 
 ## 架构
 
