@@ -14,6 +14,7 @@
 - 📡 **HTTP Long-Polling Transport** — Maintains persistent tunnels using HTTP long-polling — compatible with most corporate proxy servers
 - 🔐 **Privacy-Preserving** — DNS queries are resolved on the provider side, hiding your browsing destinations from local DNS
 - 🔑 **SSH Tunnel Support** — Tunnel SSH connections through the proxy to access remote servers behind NAT/firewalls
+- 🧩 **Go, Python and Rust** — Every role (broker, consumer, provider) exists in all three languages, and any mix interoperates — see [Python and Rust Implementations](#python-and-rust-implementations)
 
 ## Use Cases
 
@@ -597,6 +598,47 @@ Flags:
       --scrub-headers             strip proxy headers from HTTP requests (default false)
   -h, --help                      help for httpbroker-provider
 ```
+
+## Python and Rust Implementations
+
+Besides the Go binaries, this repository has a broker, a consumer and a provider in Python ([clients/python](clients/python), on [pollmux-py](https://github.com/DiamondGo/pollmux-py)) and in Rust ([clients/rust](clients/rust), on [pollmux-rs](https://github.com/DiamondGo/pollmux-rs)). They implement [docs/PROTOCOL.md](docs/PROTOCOL.md), so any broker works with consumers and providers of any language. Both take the same flags:
+
+```bash
+# Python
+pip install ./clients/python
+python -m httpbroker broker --listen :8080 --token "$TOKEN" --status
+python -m httpbroker provider --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN"
+python -m httpbroker consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN" \
+    --socks5-listen 127.0.0.1:1080
+
+# Rust
+cargo install --path clients/rust
+httpbroker-rs broker --listen :8080 --token "$TOKEN" --status
+httpbroker-rs provider --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN"
+httpbroker-rs consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --token "$TOKEN" \
+    --socks5-listen 127.0.0.1:1080
+```
+
+`--broker-url` is the broker's base URL (the `/tunnel` path is added by the client). The broker also takes `--batch` (batch polling only), `--poll-timeout`, `--session-timeout`, `--redirect-url`, `--tls-cert` and `--tls-key`; the token can also come from `HTTPBROKER_TOKEN`.
+
+Compared with the Go binaries, the Python and Rust versions:
+
+- are configured by flags only (no YAML);
+- do not offer or request WebSocket or resumable sessions — they fall back, so a Go client configured for them still works with a Python or Rust broker, and vice versa;
+- use batch upload with batch or streamed download on the client side; the brokers serve streamed upload too;
+- have no header scrubbing in the provider.
+
+### Tests
+
+```bash
+go test ./...                                       # Go
+cd clients/rust && cargo test                       # Rust
+pip install -e './clients/python[test]'
+pytest clients/python/tests                         # Python, and the vectors in docs/vectors
+pytest interop                                      # every language against every other (needs Go and Rust)
+```
+
+[interop/](interop/) runs each broker (Go, Python, Rust) in stream and batch mode with consumers and providers of every language, and checks each broker's behaviour over raw HTTP: auth, redirects, `/status`, provider replacement, eviction of dropped clients.
 
 ## Architecture
 
