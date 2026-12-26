@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "httpbroker"
 version = "0.1.0.dev0"
-description = "Python consumer and provider for HttpBroker"
+description = "Python consumer, provider and broker for HttpBroker"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["pollmux @ git+https://github.com/DiamondGo/pollmux-py@main"]
+dependencies = ["pollmux[server] @ git+https://github.com/DiamondGo/pollmux-py@main"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

@@ -1,0 +1,142 @@
+//! Pieces shared by the consumer, provider and broker.
+
+use std::future::Future;
+use std::time::{Duration, Instant};
+
+use pollmux::yamux::Stream;
+use pollmux::{Conn, Connector, Error};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::tunnelproto;
+
+/// How a consumer or provider reaches the broker.
+#[derive(Debug, Clone)]
+pub struct BrokerOptions {
+    pub broker_url: String,
+    pub endpoint: String,
+    pub auth_token: Option<String>,
+    pub prefer_stream: bool,
+    pub accept_invalid_certs: bool,
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+}
+
+impl BrokerOptions {
+    pub fn new(broker_url: impl Into<String>, endpoint: impl Into<String>) -> BrokerOptions {
+        BrokerOptions {
+            broker_url: broker_url.into(),
+            endpoint: endpoint.into(),
+            auth_token: None,
+            prefer_stream: true,
+            accept_invalid_certs: false,
+            initial_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(180),
+        }
+    }
+
+    pub(crate) async fn connect(&self, role: &str) -> Result<Conn, Error> {
+        log::info!("connecting to broker {} as {role} for {:?}", self.broker_url, self.endpoint);
+        let mut c = Connector::new(&self.broker_url)
+            .prefer_stream(self.prefer_stream)
+            .danger_accept_invalid_certs(self.accept_invalid_certs);
+        for (k, v) in tunnelproto::meta(role, &self.endpoint) {
+            c = c.meta(k, v);
+        }
+        if let Some(t) = &self.auth_token {
+            c = c.auth_token(t);
+        }
+        c.connect().await
+    }
+}
+
+/// Connect, serve, and reconnect, following pollmux-spec §19.
+///
+/// `serve` returns whether the transport failed. A failure backs off
+/// (doubling up to max_backoff, reset once a connection has stayed up 5 s);
+/// a session the far side ended while the transport was healthy is retried
+/// after 0.5 s. A protocol version mismatch stops the loop.
+pub async fn reconnect_loop<C, CF, S, SF>(opts: &BrokerOptions, mut connect: C, mut serve: S) -> Error
+where
+    C: FnMut() -> CF,
+    CF: Future<Output = Result<Conn, Error>>,
+    S: FnMut(Conn) -> SF,
+    SF: Future<Output = bool>,
+{
+    let mut backoff = opts.initial_backoff;
+    loop {
+        let started = Instant::now();
+        let conn = match connect().await {
+            Ok(c) => c,
+            Err(e @ Error::ProtocolVersion(_)) => return e,
+            Err(e) => {
+                log::warn!("connect to broker failed: {e}; retrying in {backoff:?}");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(opts.max_backoff);
+                continue;
+            }
+        };
+        let failed = serve(conn).await;
+        if started.elapsed() >= Duration::from_secs(5) {
+            backoff = opts.initial_backoff;
+        }
+        if failed {
+            log::warn!("broker transport failed; reconnecting in {backoff:?}");
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(opts.max_backoff);
+        } else {
+            log::info!("broker ended the session; reconnecting");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+}
+
+/// Copies until `src` ends, then half-closes `dst` (§6.5).
+async fn copy_then_shutdown<R, W>(src: &mut R, dst: &mut W) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    tokio::io::copy(src, dst).await?;
+    dst.shutdown().await
+}
+
+/// Relays a yamux stream and a TCP connection until both directions have
+/// ended. Each direction half-closes its destination when its source ends;
+/// an error in either resets the stream.
+pub async fn pump(st: Stream, tcp: TcpStream) {
+    let (mut sr, mut sw) = tokio::io::split(st);
+    let (mut tr, mut tw) = tcp.into_split();
+    let res = tokio::try_join!(copy_then_shutdown(&mut sr, &mut tw), copy_then_shutdown(&mut tr, &mut sw));
+    let st = sr.unsplit(sw);
+    if let Err(e) = res {
+        log::debug!("relay ended with error: {e}");
+        st.reset();
+    }
+}
+
+/// Relays two yamux streams until both directions have ended; an error in
+/// either resets both.
+pub async fn bridge(a: Stream, b: Stream) {
+    let (mut ar, mut aw) = tokio::io::split(a);
+    let (mut br, mut bw) = tokio::io::split(b);
+    let res = tokio::try_join!(copy_then_shutdown(&mut ar, &mut bw), copy_then_shutdown(&mut br, &mut aw));
+    let (a, b) = (ar.unsplit(aw), br.unsplit(bw));
+    if let Err(e) = res {
+        log::debug!("bridge ended with error: {e}");
+        a.reset();
+        b.reset();
+    }
+}
+
+/// Ends a stream without data: half-close, then let the peer finish its
+/// side before the stream is dropped, so the end is a FIN rather than a
+/// reset.
+pub async fn close_without_data(mut st: Stream) {
+    if st.shutdown().await.is_err() {
+        return;
+    }
+    let mut sink = [0u8; 4096];
+    let drain = async { while matches!(st.read(&mut sink).await, Ok(n) if n > 0) {} };
+    let _ = tokio::time::timeout(Duration::from_secs(30), drain).await;
+}

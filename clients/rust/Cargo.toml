@@ -1,0 +1,24 @@
+[package]
+name = "httpbroker"
+version = "0.1.0-dev.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Rust consumer, provider and broker for HttpBroker"
+repository = "https://github.com/DiamondGo/HttpBroker"
+license-file = "../../LICENSE"
+publish = false
+
+[[bin]]
+name = "httpbroker-rs"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+log = "0.4"
+pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", branch = "main", features = ["server"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+
+[dev-dependencies]
+hex = "0.4"

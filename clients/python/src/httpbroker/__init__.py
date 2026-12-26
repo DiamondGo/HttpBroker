@@ -1,7 +1,9 @@
-"""Python consumer and provider for HttpBroker (docs/PROTOCOL.md)."""
+"""Python consumer, provider and broker for HttpBroker (docs/PROTOCOL.md)."""
 
-from .consumer import Consumer
-from .provider import Provider
-from .relay import BrokerOptions
+__version__ = "0.1.0.dev0"
 
-__all__ = ["BrokerOptions", "Consumer", "Provider"]
+from .consumer import Consumer  # noqa: E402
+from .provider import Provider  # noqa: E402
+from .relay import BrokerOptions  # noqa: E402
+
+__all__ = ["BrokerOptions", "Consumer", "Provider", "__version__"]
