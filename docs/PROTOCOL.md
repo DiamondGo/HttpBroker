@@ -1,6 +1,6 @@
 # HttpBroker tunnel protocol
 
-Revision **1.0.0-draft**.
+Revision **1.0.0** (tag `protocol-v1.0.0`).
 
 This document specifies HttpBroker's application protocol: what consumers,
 providers and the broker say to each other on top of a pollmux connection.
@@ -245,6 +245,10 @@ regenerates them).
 ## 11. Versioning
 
 This protocol has no version field of its own: it rides on pollmux's
-`protocol_version` and is versioned with this repository. A change that an
-older peer could not interoperate with would require a new `meta` key
-advertising it, defaulting to the behaviour described here when absent.
+`protocol_version` and is versioned with this repository. Revisions of this
+document use semantic versioning and are tagged `protocol-vMAJOR.MINOR.PATCH`
+in this repository, independently of the programs' releases; another
+implementation pins one of these tags and copies `docs/vectors/` from it.
+A change that an older peer could not interoperate with would require a new
+`meta` key advertising it, defaulting to the behaviour described here when
+absent.
