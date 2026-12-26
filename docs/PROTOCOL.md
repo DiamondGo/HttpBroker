@@ -30,7 +30,7 @@ Everything below the tunnel streams is the pollmux protocol, specified in
 [1.0.0](https://github.com/DiamondGo/pollmux-spec/tree/v1.0.0). This
 document only adds what HttpBroker puts on top. The pollmux revision this
 repository is tested against is the one pinned by the pollmux version in
-`go.mod` (pollmux v0.2.4 pins 1.0.0).
+`go.mod` (pollmux v0.2.5 pins 1.0.0).
 
 ## 2. Roles
 
