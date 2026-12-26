@@ -27,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -93,13 +94,17 @@ class Cluster:
     """One broker and the clients attached to it, as child processes."""
 
     def __init__(self, bins: dict, workdir: Path, broker: str, mode: str, token: str = "",
-                 redirect_url: str = "", config_files: bool = False):
+                 redirect_url: str = "", config_files: bool = False, tunnel: str = ""):
         """With config_files, the Python and Rust programs read the same YAML
-        config files as the Go ones instead of flags."""
+        config files as the Go ones instead of flags. tunnel is extra broker
+        tunnel: keys, which also implies config files."""
         self.bins, self.workdir, self.broker, self.mode = bins, workdir, broker, mode
-        self.token, self.redirect_url, self.config_files = token, redirect_url, config_files
+        self.token, self.redirect_url, self.tunnel = token, redirect_url, tunnel
+        self.config_files = config_files or bool(tunnel)
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
+        # Where clients reach the broker; a proxy may sit in between.
+        self.client_url = self.url
         self.procs: list[subprocess.Popen] = []
         workdir.mkdir(parents=True, exist_ok=True)
 
@@ -128,7 +133,7 @@ class Cluster:
                         if self.redirect_url else "")
             cfg = self._config(name, (
                 f"server:\n  listen: \"127.0.0.1:{self.port}\"\n  status_endpoint_enabled: true\n{redirect}"
-                f"tunnel:\n  poll_timeout: 5s\n  session_timeout: 15s\n  poll_mode: {self.mode}\n"
+                f"tunnel:\n  poll_timeout: 5s\n  session_timeout: 15s\n  poll_mode: {self.mode}\n{self.tunnel}"
                 f"{auth}logging:\n  level: debug\n"
             ))
             cmd = [str(self.bins["go"] / "broker")] if self.broker == "go" else [*self._native(self.broker), "broker"]
@@ -149,7 +154,7 @@ class Cluster:
                    impl: str = "go") -> subprocess.Popen:
         name = f"{impl}-{role}-{endpoint}"
         cfg = self._config(name, (
-            f"broker:\n  url: {self.url}\n  endpoint: {endpoint}\n  auth_token: \"{self.token}\"\n"
+            f"broker:\n  url: {self.client_url}\n  endpoint: {endpoint}\n  auth_token: \"{self.token}\"\n"
             f"{extra}transport:\n  poll_interval: 0s\n  retry_backoff: 500ms\n  poll_mode: {self.mode}\n"
             f"{transport}logging:\n  level: debug\n"
         ))
@@ -157,7 +162,7 @@ class Cluster:
         return self._spawn(name, [*cmd, "-c", cfg])
 
     def _native_client(self, impl: str, role: str, endpoint: str, extra: list[str]) -> subprocess.Popen:
-        args = [*self._native(impl), role, "--broker-url", self.url, "--endpoint", endpoint,
+        args = [*self._native(impl), role, "--broker-url", self.client_url, "--endpoint", endpoint,
                 "--retry-backoff", "0.5", "--log-level", "debug", *extra]
         if self.mode == "batch":
             args.append("--batch")
@@ -649,3 +654,157 @@ def test_go_clients_fall_back_from_websocket_and_resume(make_cluster, broker):
             await round_trip(socks, echo, 300_000)
 
     run(body)
+
+
+# --- WebSocket and resumable sessions ----------------------------------------
+
+
+class KillProxy:
+    """Relays TCP to the broker and can cut every relayed connection at
+    once, as a CDN's connection-age cutoff does."""
+
+    def __init__(self, backend_port: int):
+        self.backend = backend_port
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.lock = threading.Lock()
+        self.conns: set[socket.socket] = set()
+        self.cuts = 0
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                front, _ = self.listener.accept()
+            except OSError:
+                return
+            try:
+                back = socket.create_connection(("127.0.0.1", self.backend))
+            except OSError:
+                front.close()
+                continue
+            with self.lock:
+                self.conns |= {front, back}
+            for a, b in ((front, back), (back, front)):
+                threading.Thread(target=self._pump, args=(a, b), daemon=True).start()
+
+    def _pump(self, src: socket.socket, dst: socket.socket) -> None:
+        try:
+            while data := src.recv(65536):
+                dst.sendall(data)
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            for s in (src, dst):
+                self._drop(s)
+
+    def _drop(self, s: socket.socket) -> None:
+        with self.lock:
+            self.conns.discard(s)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            s.close()
+        except OSError:
+            pass
+
+    def kill_all(self) -> None:
+        with self.lock:
+            conns, self.conns = self.conns, set()
+            self.cuts += 1
+        for s in conns:
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            s.close()
+
+    def close(self) -> None:
+        self.listener.close()
+        self.kill_all()
+
+
+RESUME_BROKER = "  enable_websocket: true\n  enable_resume: true\n  resume_grace: 20s\n"
+# The clients' transport: keys, and the poll mode they run in.
+RESUME_TRANSPORTS = {
+    "websocket": ("stream", "  prefer_websocket: true\n  prefer_resume: true\n"),
+    "stream": ("stream", "  upload_stream_preference: stream\n  prefer_resume: true\n  poll_grace: 2s\n"),
+    "stream-download": ("stream", "  upload_stream_preference: batch\n  prefer_resume: true\n  poll_grace: 2s\n"),
+    "batch": ("batch", "  upload_stream_preference: batch\n  prefer_resume: true\n"),
+}
+RESUME_IMPLS = [i for i in IMPLS if i in os.environ.get("INTEROP_RESUME_IMPLS", "go,py,rs").split(",")]
+RESUME_CASES = [(b, c, p) for b in RESUME_IMPLS for c in RESUME_IMPLS for p in RESUME_IMPLS
+                if len({b, c, p}) > 1 or b == c == p]
+
+
+def resumes_logged(c: Cluster) -> int:
+    return sum(log.read_text(errors="replace").count("session resumed") for log in c.workdir.glob("*.log"))
+
+
+@pytest.mark.parametrize("transport", list(RESUME_TRANSPORTS))
+@pytest.mark.parametrize("broker,consumer,provider", RESUME_CASES,
+                         ids=[f"{b}-broker-{c}-consumer-{p}-provider" for b, c, p in RESUME_CASES])
+def test_resumable_tunnel_survives_cuts(make_cluster, broker, consumer, provider, transport):
+    """With WebSocket and resume on everywhere, a stream through the tunnel
+    survives every connection to the broker being cut, repeatedly: both
+    sessions resume and keep their ids."""
+    mode, keys = RESUME_TRANSPORTS[transport]
+    c = make_cluster(broker, mode, tunnel=RESUME_BROKER)
+    proxy = KillProxy(c.port)
+    c.client_url = f"http://127.0.0.1:{proxy.port}"
+    try:
+        c.provider(provider, transport=keys)
+        socks = c.consumer(consumer, transport=keys)
+
+        def resumable():
+            ep = c.endpoint("ep")
+            return ep.get("provider_resumable") and ep.get("resumable_consumer_count") == 1
+
+        eventually(resumable, 20, "both sessions resumable")
+        before = c.status()
+        assert before["total_sessions"] == before["resumable_sessions"] == 2, before
+
+        async def body():
+            async with echo_server() as echo:
+                size, piece = 3_000_000, 50_000
+                data = random.Random(7).randbytes(size)
+                reader, writer = await socks_connect(socks, "127.0.0.1", echo)
+
+                async def send():
+                    for n, i in enumerate(range(0, size, piece)):
+                        writer.write(data[i : i + piece])
+                        await writer.drain()
+                        if n % 15 == 14:
+                            proxy.kill_all()
+
+                try:
+                    _, got = await asyncio.gather(send(), reader.readexactly(size))
+                finally:
+                    writer.close()
+                assert got == data
+                await round_trip(socks, echo, 10_000)
+
+        run(body)
+        assert proxy.cuts >= 3
+        after = c.status()
+        assert after["total_sessions"] == 2 and after["resumable_sessions"] == 2, after
+        eventually(lambda: resumes_logged(c) > 0, 5, "a resume in the logs")
+    finally:
+        proxy.close()
+
+
+@pytest.mark.parametrize("broker", RESUME_IMPLS)
+def test_websocket_and_resume_need_the_token(make_cluster, broker):
+    c = make_cluster(broker, token="s3cret", tunnel=RESUME_BROKER)
+    status, _, _ = c.request("GET", "/tunnel/abc/ws", headers={
+        "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="})
+    assert status == 401
+    status, _, _ = c.request("POST", "/tunnel/abc/resume", "{}")
+    assert status == 401
+    req = {"protocol_version": 1, "prefer_websocket": True, "prefer_resume": True,
+           "meta": {"role": "consumer", "endpoint": "ep"}}
+    status, _, body = c.request("POST", "/tunnel/connect", json.dumps(req),
+                                {"Content-Type": "application/json", "Authorization": "Bearer s3cret"})
+    assert status == 200, body
+    hello = json.loads(body)
+    assert (hello["transport"], hello["resumable"]) == ("websocket", True), hello

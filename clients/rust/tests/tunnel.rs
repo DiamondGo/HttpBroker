@@ -183,3 +183,155 @@ async fn socks_handshake_rejects_bind() {
     assert_eq!(socks_handshake(&mut b).await.unwrap(), None);
     assert_eq!(client.await.unwrap()[3], 7);
 }
+
+/// Relays TCP to the broker and can drop every relayed connection at once.
+struct KillProxy {
+    url: String,
+    conns: Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+}
+
+impl KillProxy {
+    async fn start(backend: &str) -> KillProxy {
+        let backend = backend.trim_start_matches("http://").to_string();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let conns: Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
+        let c = conns.clone();
+        tokio::spawn(async move {
+            while let Ok((mut front, _)) = l.accept().await {
+                let backend = backend.clone();
+                let t = tokio::spawn(async move {
+                    if let Ok(mut back) = TcpStream::connect(&backend).await {
+                        let _ = tokio::io::copy_bidirectional(&mut front, &mut back).await;
+                    }
+                });
+                c.lock().unwrap().push(t.abort_handle());
+            }
+        });
+        KillProxy { url, conns }
+    }
+
+    fn kill_all(&self) {
+        for t in self.conns.lock().unwrap().drain(..) {
+            t.abort();
+        }
+    }
+}
+
+/// (websocket, prefer_stream, upload preference) for both clients.
+const RESUMABLE: &[(bool, bool, pollmux::UploadPreference)] = &[
+    (true, false, pollmux::UploadPreference::Auto),
+    (false, true, pollmux::UploadPreference::Stream),
+    (false, true, pollmux::UploadPreference::Batch),
+    (false, false, pollmux::UploadPreference::Batch),
+];
+
+/// A stream through the tunnel survives every transport being cut, over
+/// WebSocket and each resumable poll transport.
+#[tokio::test(flavor = "multi_thread")]
+async fn resumable_tunnel_survives_kills() {
+    for &(ws, stream, upload) in RESUMABLE {
+        let (broker, base, _bg) = start_broker(BrokerConfig {
+            enable_websocket: true,
+            enable_resume: true,
+            resume_grace: Duration::from_secs(10),
+            ..BrokerConfig::default()
+        })
+        .await;
+        let proxy = KillProxy::start(&base).await;
+        let echo = echo_server().await;
+        let o = |ep: &str| {
+            let mut o = opts(&proxy.url, ep);
+            o.prefer_websocket = ws;
+            o.prefer_stream = stream;
+            o.upload_stream_preference = upload;
+            o.prefer_resume = true;
+            o.poll_grace = Duration::from_millis(500);
+            o
+        };
+        let provider = o("ep");
+        let pt = tokio::spawn(async move { Provider::new(provider).run().await });
+        let socks = start_consumer(o("ep")).await;
+        wait_for(|| {
+            broker.registry().status().first().is_some_and(|e| {
+                e.has_provider && e.provider_resumable && e.consumer_count == 1 && e.resumable_consumer_count == 1
+            })
+        })
+        .await;
+        let ids: Vec<String> = broker.server.sessions().iter().map(|s| s.id().to_string()).collect();
+
+        let (rep, s) = socks_connect(socks, echo).await;
+        assert_eq!(rep, 0);
+        let (mut r, mut w) = s.into_split();
+        let want: Vec<u8> = (0..2_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let n = want.len();
+        let reader = tokio::spawn(async move {
+            let mut got = vec![0; n];
+            r.read_exact(&mut got).await.map(|_| got)
+        });
+        for (i, chunk) in want.chunks(64 << 10).enumerate() {
+            w.write_all(chunk).await.unwrap();
+            if i % 8 == 7 {
+                proxy.kill_all();
+            }
+        }
+        let got = tokio::time::timeout(Duration::from_secs(60), reader)
+            .await
+            .unwrap_or_else(|_| panic!("ws={ws} stream={stream} upload={upload:?}: echo stalled"))
+            .unwrap()
+            .unwrap();
+        assert!(got == want, "ws={ws} stream={stream} upload={upload:?}: echo differs");
+        let now: Vec<String> = broker.server.sessions().iter().map(|s| s.id().to_string()).collect();
+        assert_eq!(ids, now, "ws={ws} stream={stream} upload={upload:?}: sessions were replaced");
+        round_trip(socks, echo, b"after").await;
+        pt.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_and_resume_need_the_token() {
+    let (_broker, base, _bg) = start_broker(BrokerConfig {
+        auth_token: Some("sekrit".into()),
+        enable_websocket: true,
+        enable_resume: true,
+        ..BrokerConfig::default()
+    })
+    .await;
+    let r = http(
+        &base,
+        "GET /tunnel/abc/ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    )
+    .await;
+    assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+    let r =
+        http(&base, "POST /tunnel/abc/resume HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
+            .await;
+    assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+}
+
+/// A 401 given before a streamed request body arrived still reaches a
+/// client that writes its whole body first, as a proxy streaming requests
+/// does.
+#[tokio::test(flavor = "multi_thread")]
+async fn early_answers_survive_a_late_body() {
+    let (_broker, base, _bg) = start_broker(BrokerConfig {
+        auth_token: Some("sekrit".into()),
+        enable_resume: true,
+        ..BrokerConfig::default()
+    })
+    .await;
+    for (path, want) in [("/tunnel/abc/resume", "401"), ("/tunnel/abc/poll", "401")] {
+        let mut s = TcpStream::connect(base.trim_start_matches("http://")).await.unwrap();
+        let head = format!("POST {path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n");
+        s.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for part in [&b"2\r\n{}\r\n"[..], b"0\r\n\r\n"] {
+            s.write_all(part).await.unwrap_or_else(|e| panic!("{path}: write: {e}"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut buf = [0u8; 64];
+        let n = s.read(&mut buf).await.unwrap();
+        let line = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(line.starts_with(&format!("HTTP/1.1 {want}")), "{path}: {line}");
+    }
+}

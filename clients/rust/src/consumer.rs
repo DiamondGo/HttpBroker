@@ -158,5 +158,5 @@ async fn handle_socks(mut sock: TcpStream, mut session: watch::Receiver<Option<S
         return;
     }
     log::debug!("opened tunnel stream to {target}");
-    relay::pump(st, sock).await;
+    relay::pump(st, sock, false).await;
 }
