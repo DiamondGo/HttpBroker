@@ -468,7 +468,18 @@ def test_config_files(make_cluster, broker, mode):
     socks = c.consumer(_next(broker, 2))
     c.wait_endpoint()
     status, headers, _ = c.request("POST", "/tunnel/connect", "{}")
-    assert status == 302 and headers["location"].endswith("/away")
+    assert (status, headers.get("location")) == (302, "/away")
+    req = {"protocol_version": 1, "prefer_stream_mode": True,
+           "meta": {"role": "consumer", "endpoint": "probe"}}
+    status, _, body = c.request("POST", "/tunnel/connect", json.dumps(req),
+                                {"Content-Type": "application/json", "Authorization": "Bearer s3cret"})
+    assert status == 200, body
+    hello = json.loads(body)
+    assert (hello["poll_mode"], hello["limits"]["poll_timeout_ms"]) == (mode, 5000)
+    native_logs = [*c.workdir.glob("*-[pr][ys]-consumer-*.log"), *c.workdir.glob("*-[pr][ys]-provider-*.log")]
+    assert native_logs
+    for log in native_logs:
+        assert f"{mode} poll mode" in log.read_text(), log.name
 
     async def body():
         async with echo_server() as echo:

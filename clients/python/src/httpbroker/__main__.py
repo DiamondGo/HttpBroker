@@ -21,12 +21,12 @@ def split_listen(addr: str) -> tuple[str, int]:
     return host.strip("[]") or "0.0.0.0", int(port)
 
 
-def first(*values):
-    """The first value that is set: a flag, then the config file, then the default."""
-    for v in values:
-        if v not in (None, "", 0, 0.0):
-            return v
-    return values[-1]
+def pick(flag, file, default):
+    """A flag if given, else the config file's value unless it is the zero
+    value (which a missing key reads as), else the default."""
+    if flag is not None:
+        return flag
+    return default if file in ("", 0, False) else file
 
 
 def main() -> None:
@@ -35,13 +35,13 @@ def main() -> None:
     p.add_argument("-c", "--config", help="YAML config file in the Go programs' format (configs/*.yaml); "
                    "flags override it")
     p.add_argument("--token", help="bearer token (default $HTTPBROKER_TOKEN); broker: require it")
-    p.add_argument("--batch", action="store_true",
+    p.add_argument("--batch", action=argparse.BooleanOptionalAction,
                    help="clients: do not ask for streamed download; broker: offer batch polling only")
     p.add_argument("--log-level")
     c = p.add_argument_group("consumer and provider")
     c.add_argument("--broker-url")
     c.add_argument("--endpoint")
-    c.add_argument("--insecure-skip-verify", action="store_true")
+    c.add_argument("--insecure-skip-verify", action=argparse.BooleanOptionalAction)
     c.add_argument("--retry-backoff", type=float, help="initial reconnect backoff, seconds (default 1)")
     c.add_argument("--socks5-listen", help="consumer: SOCKS5 listen host:port (default 127.0.0.1:1080)")
     c.add_argument("--dial-timeout", type=float, help="provider: target dial timeout, seconds (default 10)")
@@ -50,7 +50,7 @@ def main() -> None:
     b.add_argument("--poll-timeout", type=float, help="long-poll timeout, seconds (default 30)")
     b.add_argument("--session-timeout", type=float,
                    help="idle session timeout, seconds, at least 2x poll timeout (default 60)")
-    b.add_argument("--status", action="store_true", help="serve GET /status")
+    b.add_argument("--status", action=argparse.BooleanOptionalAction, help="serve GET /status")
     b.add_argument("--redirect-url", help="answer unauthorized and unknown requests with 302 here")
     b.add_argument("--tls-cert", help="serve HTTPS with this certificate (with --tls-key)")
     b.add_argument("--tls-key")
@@ -64,7 +64,7 @@ def main() -> None:
         except (OSError, config.ConfigError) as e:
             p.error(f"config {a.config}: {e}")
     try:
-        level = config.log_level(first(a.log_level, cfg["logging.level"], "info"))
+        level = config.log_level(pick(a.log_level, cfg["logging.level"], "info"))
     except config.ConfigError as e:
         p.error(str(e))
     logging.basicConfig(level=level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -78,25 +78,30 @@ def main() -> None:
         app = _broker(p, a, cfg)
     else:
         try:
-            batch = a.batch or config.poll_mode(cfg, "transport.poll_mode") == "batch"
+            batch = pick(a.batch, config.poll_mode(cfg, "transport.poll_mode") == "batch", False)
         except config.ConfigError as e:
             p.error(str(e))
-        broker_url = first(a.broker_url, cfg["broker.url"], "")
-        endpoint = first(a.endpoint, cfg["broker.endpoint"], "")
+        broker_url = pick(a.broker_url, cfg["broker.url"], "")
+        endpoint = pick(a.endpoint, cfg["broker.endpoint"], "")
         if not broker_url or not endpoint:
             p.error(f"{a.role} needs --broker-url and --endpoint (or broker.url and broker.endpoint)")
+        if a.retry_backoff is not None and a.retry_backoff <= 0:
+            p.error("--retry-backoff must be positive")
+        backoff = cfg["transport.retry_backoff"]
         opts = BrokerOptions(
             broker_url=broker_url,
             endpoint=endpoint,
-            auth_token=first(a.token, cfg["broker.auth_token"], os.environ.get("HTTPBROKER_TOKEN"), None),
+            auth_token=pick(a.token, cfg["broker.auth_token"], os.environ.get("HTTPBROKER_TOKEN")),
             prefer_stream=not batch,
-            verify=not (a.insecure_skip_verify or cfg["broker.insecure_skip_verify"]),
-            initial_backoff=first(a.retry_backoff, cfg["transport.retry_backoff"], 1.0),
+            verify=not pick(a.insecure_skip_verify, cfg["broker.insecure_skip_verify"], False),
+            initial_backoff=pick(a.retry_backoff, backoff if backoff > 0 else 0, 1.0),
         )
+        log.info("%s for endpoint %r via %s, %s poll mode", a.role, endpoint, broker_url,
+                 "batch" if batch else "stream")
         if a.role == "provider":
-            app = Provider(opts, dial_timeout=first(a.dial_timeout, cfg["provider.dial_timeout"], 10.0)).run()
+            app = Provider(opts, dial_timeout=pick(a.dial_timeout, cfg["provider.dial_timeout"], 10.0)).run()
         else:
-            host, port = split_listen(first(a.socks5_listen, cfg["socks5.listen"], "127.0.0.1:1080"))
+            host, port = split_listen(pick(a.socks5_listen, cfg["socks5.listen"], "127.0.0.1:1080"))
             app = Consumer(opts, listen_host=host, listen_port=port).run()
     try:
         asyncio.run(app)
@@ -107,8 +112,8 @@ def main() -> None:
 def _broker(p: argparse.ArgumentParser, a: argparse.Namespace, cfg: dict):
     from .broker import Broker, BrokerConfig, serve
 
-    cert = first(a.tls_cert, cfg["server.tls.cert_file"] if cfg["server.tls.enabled"] else "", "")
-    key = first(a.tls_key, cfg["server.tls.key_file"] if cfg["server.tls.enabled"] else "", "")
+    cert = pick(a.tls_cert, cfg["server.tls.cert_file"] if cfg["server.tls.enabled"] else "", "")
+    key = pick(a.tls_key, cfg["server.tls.key_file"] if cfg["server.tls.enabled"] else "", "")
     if cfg["server.tls.enabled"] and not (cert and key):
         p.error("TLS is enabled but tls.cert_file/tls.key_file are not both set")
     if bool(cert) != bool(key):
@@ -122,17 +127,20 @@ def _broker(p: argparse.ArgumentParser, a: argparse.Namespace, cfg: dict):
     if cfg["auth.enabled"] and not token:
         log.warning("auth enabled but no token configured; authentication is off")
     try:
+        mode = config.poll_mode(cfg, "tunnel.poll_mode")
+        if a.batch is not None:
+            mode = "batch" if a.batch else "stream"
         broker = Broker(BrokerConfig(
-            poll_mode="batch" if a.batch else config.poll_mode(cfg, "tunnel.poll_mode"),
-            poll_timeout=first(a.poll_timeout, cfg["tunnel.poll_timeout"], 30.0),
-            session_timeout=first(a.session_timeout, cfg["tunnel.session_timeout"], 60.0),
-            auth_token=first(a.token, token, os.environ.get("HTTPBROKER_TOKEN"), ""),
-            status_endpoint=a.status or cfg["server.status_endpoint_enabled"],
-            redirect_url=first(a.redirect_url, redirect, ""),
+            poll_mode=mode,
+            poll_timeout=pick(a.poll_timeout, cfg["tunnel.poll_timeout"], 30.0),
+            session_timeout=pick(a.session_timeout, cfg["tunnel.session_timeout"], 60.0),
+            auth_token=pick(a.token, token, os.environ.get("HTTPBROKER_TOKEN") or ""),
+            status_endpoint=pick(a.status, cfg["server.status_endpoint_enabled"], False),
+            redirect_url=pick(a.redirect_url, redirect, ""),
         ))
     except ValueError as e:
         p.error(str(e))
-    host, port = split_listen(first(a.listen, cfg["server.listen"], ":8080"))
+    host, port = split_listen(pick(a.listen, cfg["server.listen"], ":8080"))
     return serve(broker, host, port, ctx)
 
 

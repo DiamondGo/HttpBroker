@@ -25,6 +25,24 @@ def test_refuses_what_go_refuses(c, tmp_path):
         config.load(str(path), c["role"])
 
 
+@pytest.mark.parametrize("c", VECTORS["scalars"], ids=lambda c: c["plain"])
+def test_scalars_like_go(c):
+    v = config.resolve(c["plain"])
+    if v is None:
+        got = ("null", "")
+    elif isinstance(v, bool):
+        got = ("bool", str(v).lower())
+    elif isinstance(v, int):
+        got = ("uint" if v >= 1 << 63 else "int", str(v))
+    elif isinstance(v, float):
+        got = ("float", config.format_float(v))
+    elif isinstance(v, str):
+        got = ("string", v)
+    else:
+        got = ("timestamp", "")
+    assert got == (c["type"], c["value"])
+
+
 def test_unknown_and_ignored_keys():
     values, unknown = config.load(str(ROOT / "docs/vectors/config/broker-full.yaml"), "broker")
     assert unknown == ["server.not_a_key"]

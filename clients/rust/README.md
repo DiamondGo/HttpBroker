@@ -24,7 +24,9 @@ in a client and streamed polling in a broker, and the broker takes
 
 `-c FILE` reads a config file in the Go programs' format
 ([configs/](../../configs/)); flags override it, and the token falls back to
-`HTTPBROKER_TOKEN` last. Without `-c` no file is read. Keys for what this
+`HTTPBROKER_TOKEN` last (`--no-batch`, `--no-status` and
+`--no-insecure-skip-verify` turn off what a file turns on). Without `-c` no
+file is read. Keys for what this
 implementation lacks (WebSocket, resume, coalescing, header scrubbing, the
 Go transport tuning) are ignored, with an info line naming those that are
 set; unknown keys get a warning.

@@ -625,7 +625,7 @@ httpbroker-rs consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --toke
 
 `--broker-url` 填 Broker 的基础地址，`/tunnel` 路径由客户端自动加上。Broker 还支持 `--batch`（只提供 batch 轮询）、`--poll-timeout`、`--session-timeout`、`--redirect-url`、`--tls-cert` 和 `--tls-key`；token 也可以通过 `HTTPBROKER_TOKEN` 环境变量提供。
 
-两者也能用 `-c`/`--config` 读取 Go 程序的 YAML 配置文件，例如 `httpbroker-rs broker -c configs/broker.yaml`；和 Go 一样，命令行参数优先于配置文件。它们没有默认配置路径：不加 `-c` 时只用命令行参数和内置默认值。它们不支持的功能（WebSocket、可恢复会话、合并发送、请求头清洗及其他 Go 传输调优项）对应的配置项会被接受并忽略，已设置的会在日志中列出；未知配置项会记录警告。
+两者也能用 `-c`/`--config` 读取 Go 程序的 YAML 配置文件，例如 `httpbroker-rs broker -c configs/broker.yaml`；和 Go 一样，命令行参数优先于配置文件（`--no-batch`、`--no-status`、`--no-insecure-skip-verify` 可以关掉配置文件里打开的选项）。它们没有默认配置路径：不加 `-c` 时只用命令行参数和内置默认值。它们不支持的功能（WebSocket、可恢复会话、合并发送、请求头清洗及其他 Go 传输调优项）对应的配置项会被接受并忽略，已设置的会在日志中列出；未知配置项会记录警告。
 
 与 Go 程序相比，Python 版和 Rust 版：
 

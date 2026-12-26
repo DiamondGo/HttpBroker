@@ -268,8 +268,8 @@ regenerates them).
 
 `config.json` is not part of the protocol: it records how the Go programs
 read their YAML config files (`configs/*.yaml` and the fixtures in
-`vectors/config/`), so that the Python and Rust programs read them the same
-way. `go test ./internal/config -update-vectors` regenerates it.
+`vectors/config/`, files they refuse, and how plain YAML scalars decode), so
+that the Python and Rust programs read them the same way. `go test ./internal/config -update-vectors` regenerates it.
 
 ## 11. Versioning
 

@@ -1,0 +1,13 @@
+broker:
+  url: http://h
+  endpoint: +12
+  auth_token: -.inf
+provider:
+  scrub_headers: 1
+  dial_timeout: 18446744073709551615  # a uint64, wrapped to -1ns
+transport:
+  retry_backoff: 1.h
+  coalesce_window: .5ms
+  poll_grace: 1h30m0.5s
+logging:
+  level: Info

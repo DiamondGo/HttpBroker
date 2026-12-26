@@ -1,5 +1,5 @@
 {
-  "description": "How the Go programs read configuration files. 'files' lists each file and every key read from it (dotted paths; durations in seconds; keys the file omits have the zero value). 'invalid' is content they refuse to start with.",
+  "description": "How the Go programs read configuration files. 'files' lists each file and every key read from it (dotted paths; durations in seconds; keys the file omits have the zero value). 'invalid' is content they refuse to start with. 'scalars' is how plain YAML scalars are decoded.",
   "files": [
     {
       "path": "configs/broker-debug.yaml",
@@ -235,6 +235,32 @@
       }
     },
     {
+      "path": "docs/vectors/config/broker-edge.yaml",
+      "role": "broker",
+      "values": {
+        "auth.enabled": false,
+        "auth.token": "5",
+        "logging.level": "debug",
+        "server.listen": "493",
+        "server.status_endpoint_enabled": true,
+        "server.tls.cert_file": "1:30",
+        "server.tls.enabled": false,
+        "server.tls.key_file": "1000",
+        "server.unauthorized_redirect.enabled": true,
+        "server.unauthorized_redirect.url": "1",
+        "tunnel.coalesce_window": 1e-9,
+        "tunnel.enable_resume": false,
+        "tunnel.enable_websocket": false,
+        "tunnel.high_water_warn": 15,
+        "tunnel.max_send_bytes": 16,
+        "tunnel.poll_buffer_size": -2,
+        "tunnel.poll_mode": "0755",
+        "tunnel.poll_timeout": 1e-9,
+        "tunnel.resume_grace": 0.123456789,
+        "tunnel.session_timeout": 3
+      }
+    },
+    {
       "path": "docs/vectors/config/broker-full.yaml",
       "role": "broker",
       "values": {
@@ -261,6 +287,27 @@
       }
     },
     {
+      "path": "docs/vectors/config/consumer-edge.yaml",
+      "role": "consumer",
+      "values": {
+        "broker.auth_token": "0.5",
+        "broker.endpoint": "31",
+        "broker.insecure_skip_verify": true,
+        "broker.url": "https://b.example:8443/x",
+        "logging.level": "",
+        "socks5.listen": "1000",
+        "transport.coalesce_window": 0,
+        "transport.poll_grace": 9223372036.854776,
+        "transport.poll_interval": 9223369200,
+        "transport.poll_mode": "stream",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": -1.5,
+        "transport.upload_probe_timeout": -9223372036.854776,
+        "transport.upload_stream_preference": "2001-13-45"
+      }
+    },
+    {
       "path": "docs/vectors/config/consumer-full.yaml",
       "role": "consumer",
       "values": {
@@ -279,6 +326,28 @@
         "transport.retry_backoff": 1.5,
         "transport.upload_probe_timeout": 15,
         "transport.upload_stream_preference": "stream"
+      }
+    },
+    {
+      "path": "docs/vectors/config/provider-edge.yaml",
+      "role": "provider",
+      "values": {
+        "broker.auth_token": "-Inf",
+        "broker.endpoint": "12",
+        "broker.insecure_skip_verify": false,
+        "broker.url": "http://h",
+        "logging.level": "Info",
+        "provider.dial_timeout": -1e-9,
+        "provider.scrub_headers": true,
+        "transport.coalesce_window": 0.0005,
+        "transport.poll_grace": 5400.5,
+        "transport.poll_interval": 0,
+        "transport.poll_mode": "",
+        "transport.prefer_resume": false,
+        "transport.prefer_websocket": false,
+        "transport.retry_backoff": 3600,
+        "transport.upload_probe_timeout": 0,
+        "transport.upload_stream_preference": ""
       }
     },
     {
@@ -329,6 +398,448 @@
       "name": "section_not_a_map",
       "role": "consumer",
       "content": "broker: http://x\n"
+    },
+    {
+      "name": "value_is_a_map",
+      "role": "consumer",
+      "content": "broker:\n  url:\n    a: 1\n"
+    },
+    {
+      "name": "value_is_a_list",
+      "role": "broker",
+      "content": "server:\n  listen: [a]\n"
+    },
+    {
+      "name": "duplicate_key",
+      "role": "broker",
+      "content": "server:\n  listen: a\n  listen: b\n"
+    },
+    {
+      "name": "recursive_alias",
+      "role": "broker",
+      "content": "a: \u0026x\n  b: *x\n"
+    },
+    {
+      "name": "bool_yes",
+      "role": "broker",
+      "content": "server:\n  status_endpoint_enabled: yes\n"
+    },
+    {
+      "name": "bool_on",
+      "role": "provider",
+      "content": "provider:\n  scrub_headers: on\n"
+    },
+    {
+      "name": "timestamp",
+      "role": "broker",
+      "content": "server:\n  listen: 2001-12-14\n"
+    },
+    {
+      "name": "duration_overflow",
+      "role": "broker",
+      "content": "tunnel:\n  poll_timeout: 2562048h\n"
+    },
+    {
+      "name": "duration_digits_overflow",
+      "role": "consumer",
+      "content": "transport:\n  retry_backoff: 99999999999999999999999ns\n"
+    },
+    {
+      "name": "duration_empty",
+      "role": "broker",
+      "content": "tunnel:\n  poll_timeout: \"\"\n"
+    },
+    {
+      "name": "duration_quoted_number",
+      "role": "broker",
+      "content": "tunnel:\n  poll_timeout: \"3000000000\"\n"
+    },
+    {
+      "name": "int_quoted_float",
+      "role": "broker",
+      "content": "tunnel:\n  poll_buffer_size: \"2.5\"\n"
+    }
+  ],
+  "scalars": [
+    {
+      "plain": "~",
+      "type": "null",
+      "value": ""
+    },
+    {
+      "plain": "null",
+      "type": "null",
+      "value": ""
+    },
+    {
+      "plain": "Null",
+      "type": "null",
+      "value": ""
+    },
+    {
+      "plain": "NULL",
+      "type": "null",
+      "value": ""
+    },
+    {
+      "plain": "true",
+      "type": "bool",
+      "value": "true"
+    },
+    {
+      "plain": "True",
+      "type": "bool",
+      "value": "true"
+    },
+    {
+      "plain": "TRUE",
+      "type": "bool",
+      "value": "true"
+    },
+    {
+      "plain": "false",
+      "type": "bool",
+      "value": "false"
+    },
+    {
+      "plain": "yes",
+      "type": "string",
+      "value": "yes"
+    },
+    {
+      "plain": "no",
+      "type": "string",
+      "value": "no"
+    },
+    {
+      "plain": "on",
+      "type": "string",
+      "value": "on"
+    },
+    {
+      "plain": "off",
+      "type": "string",
+      "value": "off"
+    },
+    {
+      "plain": "y",
+      "type": "string",
+      "value": "y"
+    },
+    {
+      "plain": "n",
+      "type": "string",
+      "value": "n"
+    },
+    {
+      "plain": "0",
+      "type": "int",
+      "value": "0"
+    },
+    {
+      "plain": "-0",
+      "type": "int",
+      "value": "0"
+    },
+    {
+      "plain": "+12",
+      "type": "int",
+      "value": "12"
+    },
+    {
+      "plain": "0755",
+      "type": "int",
+      "value": "493"
+    },
+    {
+      "plain": "089",
+      "type": "float",
+      "value": "89"
+    },
+    {
+      "plain": "0o17",
+      "type": "int",
+      "value": "15"
+    },
+    {
+      "plain": "0O17",
+      "type": "int",
+      "value": "15"
+    },
+    {
+      "plain": "0x1F",
+      "type": "int",
+      "value": "31"
+    },
+    {
+      "plain": "0X1f",
+      "type": "int",
+      "value": "31"
+    },
+    {
+      "plain": "0x_1F",
+      "type": "int",
+      "value": "31"
+    },
+    {
+      "plain": "0b101",
+      "type": "int",
+      "value": "5"
+    },
+    {
+      "plain": "-0b11",
+      "type": "int",
+      "value": "-3"
+    },
+    {
+      "plain": "0x",
+      "type": "string",
+      "value": "0x"
+    },
+    {
+      "plain": "0o",
+      "type": "string",
+      "value": "0o"
+    },
+    {
+      "plain": "0b",
+      "type": "string",
+      "value": "0b"
+    },
+    {
+      "plain": "1_000",
+      "type": "int",
+      "value": "1000"
+    },
+    {
+      "plain": "1__0",
+      "type": "int",
+      "value": "10"
+    },
+    {
+      "plain": "_1",
+      "type": "string",
+      "value": "_1"
+    },
+    {
+      "plain": "1_",
+      "type": "int",
+      "value": "1"
+    },
+    {
+      "plain": "9223372036854775807",
+      "type": "int",
+      "value": "9223372036854775807"
+    },
+    {
+      "plain": "9223372036854775808",
+      "type": "uint",
+      "value": "9223372036854775808"
+    },
+    {
+      "plain": "-9223372036854775808",
+      "type": "int",
+      "value": "-9223372036854775808"
+    },
+    {
+      "plain": "-9223372036854775809",
+      "type": "float",
+      "value": "-9223372036854776000"
+    },
+    {
+      "plain": "18446744073709551615",
+      "type": "uint",
+      "value": "18446744073709551615"
+    },
+    {
+      "plain": "18446744073709551616",
+      "type": "float",
+      "value": "18446744073709552000"
+    },
+    {
+      "plain": "1.5",
+      "type": "float",
+      "value": "1.5"
+    },
+    {
+      "plain": "1.",
+      "type": "float",
+      "value": "1"
+    },
+    {
+      "plain": "-.5",
+      "type": "float",
+      "value": "-0.5"
+    },
+    {
+      "plain": ".5",
+      "type": "float",
+      "value": "0.5"
+    },
+    {
+      "plain": ".1_5",
+      "type": "float",
+      "value": "0.15"
+    },
+    {
+      "plain": "._5",
+      "type": "string",
+      "value": "._5"
+    },
+    {
+      "plain": ".5e3",
+      "type": "float",
+      "value": "500"
+    },
+    {
+      "plain": "1e3",
+      "type": "float",
+      "value": "1000"
+    },
+    {
+      "plain": "1E-7",
+      "type": "float",
+      "value": "0.0000001"
+    },
+    {
+      "plain": "1e400",
+      "type": "string",
+      "value": "1e400"
+    },
+    {
+      "plain": "1e",
+      "type": "string",
+      "value": "1e"
+    },
+    {
+      "plain": "+1.5e+2",
+      "type": "float",
+      "value": "150"
+    },
+    {
+      "plain": "1.5.5",
+      "type": "string",
+      "value": "1.5.5"
+    },
+    {
+      "plain": ".inf",
+      "type": "float",
+      "value": "+Inf"
+    },
+    {
+      "plain": "-.Inf",
+      "type": "float",
+      "value": "-Inf"
+    },
+    {
+      "plain": "+.INF",
+      "type": "float",
+      "value": "+Inf"
+    },
+    {
+      "plain": ".nan",
+      "type": "float",
+      "value": "NaN"
+    },
+    {
+      "plain": ".NaN",
+      "type": "float",
+      "value": "NaN"
+    },
+    {
+      "plain": "inf",
+      "type": "string",
+      "value": "inf"
+    },
+    {
+      "plain": "nan",
+      "type": "string",
+      "value": "nan"
+    },
+    {
+      "plain": "1:30",
+      "type": "string",
+      "value": "1:30"
+    },
+    {
+      "plain": "1:30:00",
+      "type": "string",
+      "value": "1:30:00"
+    },
+    {
+      "plain": "2001-12-14",
+      "type": "timestamp",
+      "value": ""
+    },
+    {
+      "plain": "0000-01-01",
+      "type": "timestamp",
+      "value": ""
+    },
+    {
+      "plain": "2000-2-29",
+      "type": "timestamp",
+      "value": ""
+    },
+    {
+      "plain": "2001-2-29",
+      "type": "string",
+      "value": "2001-2-29"
+    },
+    {
+      "plain": "2001-13-45",
+      "type": "string",
+      "value": "2001-13-45"
+    },
+    {
+      "plain": "2001-12-14T21:59:43.10-05:00",
+      "type": "timestamp",
+      "value": ""
+    },
+    {
+      "plain": "2001-12-14t1:2:3Z",
+      "type": "timestamp",
+      "value": ""
+    },
+    {
+      "plain": "2001-12-14 21:59:43.1",
+      "type": "timestamp",
+      "value": ""
+    },
+    {
+      "plain": "2001-12-14T25:00:00Z",
+      "type": "string",
+      "value": "2001-12-14T25:00:00Z"
+    },
+    {
+      "plain": "2001-12-14 1:2:3Z",
+      "type": "string",
+      "value": "2001-12-14 1:2:3Z"
+    },
+    {
+      "plain": "2001-12-14T21:59:43",
+      "type": "string",
+      "value": "2001-12-14T21:59:43"
+    },
+    {
+      "plain": "20011214",
+      "type": "int",
+      "value": "20011214"
+    },
+    {
+      "plain": "5s",
+      "type": "string",
+      "value": "5s"
+    },
+    {
+      "plain": "abc",
+      "type": "string",
+      "value": "abc"
+    },
+    {
+      "plain": "\u003c\u003c",
+      "type": "string",
+      "value": "\u003c\u003c"
     }
   ]
 }

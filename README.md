@@ -625,7 +625,7 @@ httpbroker-rs consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --toke
 
 `--broker-url` is the broker's base URL (the `/tunnel` path is added by the client). The broker also takes `--batch` (batch polling only), `--poll-timeout`, `--session-timeout`, `--redirect-url`, `--tls-cert` and `--tls-key`; the token can also come from `HTTPBROKER_TOKEN`.
 
-Both also read the Go binaries' YAML config files with `-c`/`--config`, e.g. `httpbroker-rs broker -c configs/broker.yaml`; flags override the file, as with Go. There is no default config path: without `-c` only flags and built-in defaults apply. Keys for features they lack (WebSocket, resume, coalescing, header scrubbing and other Go transport tuning) are accepted and ignored, with a log line naming those that are set; unknown keys are logged as warnings.
+Both also read the Go binaries' YAML config files with `-c`/`--config`, e.g. `httpbroker-rs broker -c configs/broker.yaml`; flags override the file, as with Go (`--no-batch`, `--no-status` and `--no-insecure-skip-verify` turn off what the file turns on). There is no default config path: without `-c` only flags and built-in defaults apply. Keys for features they lack (WebSocket, resume, coalescing, header scrubbing and other Go transport tuning) are accepted and ignored, with a log line naming those that are set; unknown keys are logged as warnings.
 
 Compared with the Go binaries, the Python and Rust versions:
 

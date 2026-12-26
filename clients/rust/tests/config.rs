@@ -89,3 +89,17 @@ fn parse_duration() {
         assert!(config::parse_duration(s).is_err(), "{s}");
     }
 }
+
+#[test]
+fn scalars_like_go() {
+    let mut wrong = Vec::new();
+    for c in vectors()["scalars"].as_array().unwrap() {
+        let plain = c["plain"].as_str().unwrap();
+        let want = (c["type"].as_str().unwrap(), c["value"].as_str().unwrap().to_string());
+        let got = config::describe_scalar(plain);
+        if got != want {
+            wrong.push(format!("{plain:?}: got {got:?}, want {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
