@@ -11,8 +11,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use pollmux::server::{
-    Application, ConnectRequest, DisconnectReason, PollMode, Server, ServerConfig, ServerSession, SessionHandle,
-    StatusError,
+    Application, ConnectRequest, DEFAULT_RESUME_GRACE, DisconnectReason, MAX_RESUME_GRACE, PollMode, Server,
+    ServerConfig, ServerSession, SessionHandle, StatusError,
 };
 use pollmux::yamux::{Session, Stream};
 use serde_json::json;
@@ -25,6 +25,11 @@ use crate::tunnelproto;
 pub const MAX_ENDPOINTS: usize = 1024;
 const BROKEN_POLL_GRACE: Duration = Duration::from_secs(5);
 const FAST_REAPER_INTERVAL: Duration = Duration::from_secs(2);
+/// How long a resumable provider must have had nothing attached before a
+/// new stream towards it is logged at info as stalled; a healthy pure-batch
+/// provider is detached for a round trip plus its poll_interval after every
+/// idle poll, so this stays well above that.
+const PROVIDER_DETACHED_NOTICE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Endpoint {
@@ -96,6 +101,42 @@ pub struct EndpointStatus {
     pub name: String,
     pub has_provider: bool,
     pub consumer_count: usize,
+    pub provider_resumable: bool,
+    /// When the provider's resume grace runs out, if it is resumable and
+    /// has nothing attached.
+    pub provider_resume_deadline: Option<Instant>,
+    pub resumable_consumer_count: usize,
+}
+
+/// The sessions on the other side of `ep` from `joined` whose resumability
+/// differs from its own: a stream survives a transport drop only if both
+/// its hops can resume.
+fn half_resumable_peers(ep: &Endpoint, joined: &SessionHandle, role: &str) -> Vec<String> {
+    let want = joined.resumable();
+    if role == tunnelproto::ROLE_PROVIDER {
+        ep.consumers
+            .values()
+            .filter(|c| c.resumable() != want)
+            .map(|c| format!("{}:{}", tunnelproto::ROLE_CONSUMER, c.id()))
+            .collect()
+    } else {
+        ep.provider
+            .iter()
+            .filter(|(p, _)| p.resumable() != want)
+            .map(|(p, _)| format!("{}:{}", tunnelproto::ROLE_PROVIDER, p.id()))
+            .collect()
+    }
+}
+
+fn warn_if_half_resumable(endpoint: &str, joined: &SessionHandle, role: &str, peers: &[String]) {
+    if !peers.is_empty() {
+        log::warn!(
+            "tunnel is only half resumable: a transport drop on the non-resumable hop will still kill its streams \
+             (endpoint={endpoint:?} joined={role}:{} joined_resumable={} mismatched_peers={peers:?})",
+            joined.id(),
+            joined.resumable()
+        );
+    }
 }
 
 impl Registry {
@@ -104,7 +145,15 @@ impl Registry {
     }
 
     fn add_consumer(&self, name: &str, s: SessionHandle) -> Result<(), String> {
-        get_or_create(&mut self.lock(), name)?.consumers.insert(s.id().to_string(), s);
+        let mut map = self.lock();
+        let ep = get_or_create(&mut map, name)?;
+        ep.consumers.insert(s.id().to_string(), s.clone());
+        warn_if_half_resumable(
+            name,
+            &s,
+            tunnelproto::ROLE_CONSUMER,
+            &half_resumable_peers(ep, &s, tunnelproto::ROLE_CONSUMER),
+        );
         Ok(())
     }
 
@@ -130,10 +179,16 @@ impl Registry {
         if ep.provider_conflict(&provider_id) {
             return Err(format!("endpoint {name:?} already has a provider"));
         }
-        let replaced = ep.provider.replace((s, ys));
+        let replaced = ep.provider.replace((s.clone(), ys));
         if let Some((old, _)) = &replaced {
             ep.replaced.insert(old.id().to_string());
         }
+        warn_if_half_resumable(
+            name,
+            &s,
+            tunnelproto::ROLE_PROVIDER,
+            &half_resumable_peers(ep, &s, tunnelproto::ROLE_PROVIDER),
+        );
         ep.changed.notify_waiters();
         Ok(replaced)
     }
@@ -185,6 +240,15 @@ impl Registry {
         delete_if_empty(&mut map, name);
     }
 
+    /// When the endpoint's provider's resume grace runs out, if it is
+    /// resumable and has nothing attached: streams towards it stall until it
+    /// resumes.
+    fn provider_resume_deadline(&self, name: &str) -> Option<Instant> {
+        self.lock()
+            .get(name)
+            .and_then(|ep| ep.provider.as_ref().and_then(|(s, _)| s.resume_deadline()).map(|d| d.into_std()))
+    }
+
     fn provider_yamux(&self, name: &str) -> Option<Session> {
         self.lock().get(name).and_then(|ep| ep.provider.as_ref().map(|(_, ys)| ys.clone()))
     }
@@ -231,6 +295,13 @@ impl Registry {
                 name: name.clone(),
                 has_provider: ep.provider.is_some(),
                 consumer_count: ep.consumers.len(),
+                provider_resumable: ep.provider.as_ref().is_some_and(|(s, _)| s.resumable()),
+                provider_resume_deadline: ep
+                    .provider
+                    .as_ref()
+                    .and_then(|(s, _)| s.resume_deadline())
+                    .map(|d| d.into_std()),
+                resumable_consumer_count: ep.consumers.values().filter(|c| c.resumable()).count(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -242,6 +313,9 @@ impl Registry {
 pub struct BrokerApp {
     registry: Arc<Registry>,
     broken_polls: Mutex<HashMap<String, Instant>>,
+    /// The effective resume grace, to turn a resume deadline back into time
+    /// detached.
+    resume_grace: Duration,
 }
 
 fn role_endpoint(meta: &BTreeMap<String, String>) -> (String, String) {
@@ -266,19 +340,31 @@ impl Application for BrokerApp {
     async fn on_connect(&self, session: ServerSession) -> Result<(), String> {
         let (role, endpoint) = role_endpoint(session.meta());
         let id = session.id().to_string();
+        let h = session.handle();
+        let transport = if h.websocket() {
+            "websocket".to_string()
+        } else {
+            let mode = |streamed| if streamed { "stream" } else { "batch" };
+            format!("download {} upload {}", mode(h.stream_download()), mode(h.stream_upload()))
+        };
+        let resumable = h.resumable();
         let registry = self.registry.clone();
         if role == tunnelproto::ROLE_PROVIDER {
             tokio::spawn(handle_provider(registry, session, endpoint.clone()));
         } else {
             registry.add_consumer(&endpoint, session.handle())?;
-            tokio::spawn(handle_consumer(registry, session, endpoint.clone()));
+            tokio::spawn(handle_consumer(registry, session, endpoint.clone(), self.resume_grace));
         }
-        log::info!("session created {id} role={role} endpoint={endpoint:?}");
+        log::info!(
+            "session created {id} role={role} endpoint={endpoint:?} transport={transport} resumable={resumable}"
+        );
         Ok(())
     }
 
     fn on_poll_dropped(&self, session: &SessionHandle) {
-        if !session.is_closed() {
+        // A resumable session's transport dropping is what resume is for;
+        // pollmux's sweeper retires it once its grace runs out.
+        if !session.is_closed() && !session.resumable() {
             self.broken_polls.lock().unwrap_or_else(|e| e.into_inner()).insert(session.id().into(), Instant::now());
         }
     }
@@ -321,7 +407,7 @@ async fn handle_provider(registry: Arc<Registry>, session: ServerSession, endpoi
     log::info!("provider {} for {endpoint:?} disconnected; closed its consumers", handle.id());
 }
 
-async fn handle_consumer(registry: Arc<Registry>, session: ServerSession, endpoint: String) {
+async fn handle_consumer(registry: Arc<Registry>, session: ServerSession, endpoint: String, resume_grace: Duration) {
     let handle = session.handle();
     // Consumers open streams towards the broker (§4).
     let ys = Session::server(session);
@@ -330,14 +416,20 @@ async fn handle_consumer(registry: Arc<Registry>, session: ServerSession, endpoi
         log::warn!("consumer {} for {endpoint:?} has no provider yet; its streams wait for one", handle.id());
     }
     while let Ok(st) = ys.accept_stream().await {
-        tokio::spawn(bridge_stream(registry.clone(), st, endpoint.clone(), ys.clone()));
+        tokio::spawn(bridge_stream(registry.clone(), st, endpoint.clone(), ys.clone(), resume_grace));
     }
     ys.close().await;
     handle.close();
     registry.unregister_consumer_yamux(&endpoint, handle.id());
 }
 
-async fn bridge_stream(registry: Arc<Registry>, mut cst: Stream, endpoint: String, consumer: Session) {
+async fn bridge_stream(
+    registry: Arc<Registry>,
+    mut cst: Stream,
+    endpoint: String,
+    consumer: Session,
+    resume_grace: Duration,
+) {
     let target = match tunnelproto::read_target(&mut cst).await {
         Ok(t) => t,
         Err(e) => {
@@ -351,6 +443,23 @@ async fn bridge_stream(registry: Arc<Registry>, mut cst: Stream, endpoint: Strin
         return;
     };
     drop(consumer);
+    // Opening succeeds at once even while a resumable provider is detached,
+    // but nothing moves until it resumes, so a new request can wait up to
+    // the resume grace.
+    if let Some(deadline) = registry.provider_resume_deadline(&endpoint) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if resume_grace.saturating_sub(left) >= PROVIDER_DETACHED_NOTICE {
+            log::info!(
+                "provider transport is detached; stream will stall until it resumes \
+                 (endpoint={endpoint:?} target={target} resume_grace_left={left:?})"
+            );
+        } else {
+            log::debug!(
+                "provider has no transport attached; stream waits for its next poll or resume \
+                 (endpoint={endpoint:?} target={target} resume_grace_left={left:?})"
+            );
+        }
+    }
     let mut pst = match pys.open_stream().await {
         Ok(st) => st,
         Err(e) => {
@@ -375,6 +484,16 @@ pub struct BrokerConfig {
     pub poll_mode: PollMode,
     pub poll_timeout: Duration,
     pub session_timeout: Duration,
+    /// Zero means pollmux's default, for this and the sizes below.
+    pub coalesce_window: Duration,
+    pub poll_buffer_bytes: usize,
+    pub max_send_bytes: usize,
+    /// Logs once when a session buffers this many bytes; 0 disables it.
+    pub high_water_warn: usize,
+    pub enable_websocket: bool,
+    pub enable_resume: bool,
+    /// Zero means pollmux's default (30 s); at most 5 min.
+    pub resume_grace: Duration,
     pub auth_token: Option<String>,
     pub status_endpoint: bool,
     pub redirect_url: String,
@@ -389,6 +508,13 @@ impl Default for BrokerConfig {
             poll_mode: PollMode::Stream,
             poll_timeout: Duration::from_secs(30),
             session_timeout: Duration::from_secs(60),
+            coalesce_window: Duration::ZERO,
+            poll_buffer_bytes: 0,
+            max_send_bytes: 0,
+            high_water_warn: 0,
+            enable_websocket: false,
+            enable_resume: false,
+            resume_grace: Duration::ZERO,
             auth_token: None,
             status_endpoint: false,
             redirect_url: String::new(),
@@ -435,13 +561,33 @@ pub struct Broker {
 
 impl Broker {
     pub fn new(config: BrokerConfig) -> Result<Arc<Broker>, String> {
+        if config.resume_grace > MAX_RESUME_GRACE {
+            return Err(format!(
+                "tunnel.resume_grace={:?} exceeds the maximum of {MAX_RESUME_GRACE:?}",
+                config.resume_grace
+            ));
+        }
+        let d = ServerConfig::default();
+        let or = |v: Duration, def: Duration| if v.is_zero() { def } else { v };
+        let orn = |v: usize, def: usize| if v == 0 { def } else { v };
         let pcfg = ServerConfig {
             poll_mode: config.poll_mode,
             poll_timeout: config.poll_timeout,
             session_timeout: config.session_timeout,
-            ..ServerConfig::default()
+            coalesce_window: or(config.coalesce_window, d.coalesce_window),
+            poll_buffer_bytes: orn(config.poll_buffer_bytes, d.poll_buffer_bytes),
+            max_send_bytes: orn(config.max_send_bytes, d.max_send_bytes),
+            high_water_warn: config.high_water_warn,
+            enable_websocket: config.enable_websocket,
+            enable_resume: config.enable_resume,
+            resume_grace: or(config.resume_grace, DEFAULT_RESUME_GRACE),
+            ..d
         };
-        let app = BrokerApp { registry: Arc::new(Registry::default()), broken_polls: Mutex::new(HashMap::new()) };
+        let app = BrokerApp {
+            registry: Arc::new(Registry::default()),
+            broken_polls: Mutex::new(HashMap::new()),
+            resume_grace: pcfg.resume_grace,
+        };
         Ok(Arc::new(Broker { config, server: Server::new(pcfg, app)? }))
     }
 
@@ -452,8 +598,11 @@ impl Broker {
     /// The broker's routes: pollmux under /tunnel behind the token check,
     /// /status if enabled, and 404 or the redirect for everything else.
     pub fn router(self: &Arc<Self>) -> Router {
-        let tunnel =
-            self.server.router("/tunnel").route_layer(middleware::from_fn_with_state(self.clone(), auth_middleware));
+        let tunnel = self
+            .server
+            .router("/tunnel")
+            .route_layer(middleware::from_fn_with_state(self.clone(), auth_middleware))
+            .layer(middleware::from_fn(pollmux::server::drain_unread_body));
         let mut router = Router::new().merge(tunnel);
         if self.config.status_endpoint {
             router = router.route("/status", get(status).with_state(self.clone()));
@@ -495,7 +644,7 @@ impl Broker {
         };
         for id in due {
             let Some(s) = self.server.get(&id) else { continue };
-            if !s.is_closed() && self.server.close_if_idle(&s, DisconnectReason::ServerClose) {
+            if !s.is_closed() && !s.resumable() && self.server.close_if_idle(&s, DisconnectReason::ServerClose) {
                 let (role, endpoint) = role_endpoint(s.meta());
                 log::info!("evicted session {id} ({role} {endpoint:?}) whose poll connection dropped");
             }
@@ -532,8 +681,10 @@ impl Drop for Background {
 /// the Go broker gives before checking the token.
 fn method_routed(req: &Request) -> bool {
     let path = req.uri().path();
-    if path == "/tunnel/connect" || path.ends_with("/poll") {
+    if path == "/tunnel/connect" || path.ends_with("/poll") || path.ends_with("/resume") {
         req.method() == Method::POST
+    } else if path.ends_with("/ws") {
+        req.method() == Method::GET
     } else {
         req.method() == Method::DELETE
     }
@@ -554,28 +705,59 @@ async fn auth_middleware(State(b): State<Arc<Broker>>, req: Request, next: Next)
         .into_response()
 }
 
+/// Go's time.Duration.String() of a duration truncated to milliseconds.
+pub fn go_duration_ms(d: Duration) -> String {
+    let ms = d.as_millis() as u64;
+    if ms == 0 {
+        return "0s".into();
+    }
+    if ms < 1000 {
+        return format!("{ms}ms");
+    }
+    let (h, m, s, frac) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
+    let mut out = String::new();
+    if h > 0 {
+        out += &format!("{h}h");
+    }
+    if h > 0 || m > 0 {
+        out += &format!("{m}m");
+    }
+    out += &s.to_string();
+    if frac > 0 {
+        out += format!(".{frac:03}").trim_end_matches('0');
+    }
+    out + "s"
+}
+
 async fn status(State(b): State<Arc<Broker>>) -> Response {
+    let now = Instant::now();
     let endpoints: Vec<_> = b
         .registry()
         .status()
         .into_iter()
         .map(|e| {
-            json!({
+            let mut v = json!({
                 "name": e.name,
                 "has_provider": e.has_provider,
                 "consumer_count": e.consumer_count,
-                "provider_resumable": false,
-                "provider_detached": false,
-                "resumable_consumer_count": 0,
-            })
+                "provider_resumable": e.provider_resumable,
+                "provider_detached": e.provider_resume_deadline.is_some(),
+                "resumable_consumer_count": e.resumable_consumer_count,
+            });
+            if let Some(deadline) = e.provider_resume_deadline {
+                v["provider_resume_grace_left"] = json!(go_duration_ms(deadline.saturating_duration_since(now)));
+            }
+            v
         })
         .collect();
+    let sessions = b.server.sessions();
+    let resumable: Vec<_> = sessions.iter().filter(|s| s.resumable()).collect();
     let body = json!({
         "version": b.config.version,
         "endpoints": endpoints,
-        "total_sessions": b.server.sessions().len(),
-        "resumable_sessions": 0,
-        "detached_resumable_sessions": 0,
+        "total_sessions": sessions.len(),
+        "resumable_sessions": resumable.len(),
+        "detached_resumable_sessions": resumable.iter().filter(|s| s.resume_deadline().is_some()).count(),
     });
     ([(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))], body.to_string()).into_response()
 }

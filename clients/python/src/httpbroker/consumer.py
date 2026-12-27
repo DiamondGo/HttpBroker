@@ -66,15 +66,7 @@ class Consumer:
         self.server: asyncio.Server | None = None
 
     async def _connect(self) -> pollmux.Conn:
-        o = self.opts
-        log.info("connecting to broker %s as consumer for %r", o.broker_url, o.endpoint)
-        return await pollmux.Connector(
-            o.broker_url,
-            auth_token=o.auth_token,
-            meta={**o.extra_meta, **tunnelproto.meta(tunnelproto.ROLE_CONSUMER, o.endpoint)},
-            prefer_stream=o.prefer_stream,
-            verify=o.verify,
-        ).connect()
+        return await self.opts.connect(tunnelproto.ROLE_CONSUMER)
 
     async def _serve(self, conn: pollmux.Conn) -> None:
         # The consumer opens streams towards the broker (§4).

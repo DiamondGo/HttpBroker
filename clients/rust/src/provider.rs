@@ -12,12 +12,18 @@ use crate::tunnelproto;
 pub struct Provider {
     pub opts: BrokerOptions,
     pub dial_timeout: Duration,
+    pub scrub_headers: bool,
     provider_id: String,
 }
 
 impl Provider {
     pub fn new(opts: BrokerOptions) -> Provider {
-        Provider { opts, dial_timeout: Duration::from_secs(10), provider_id: tunnelproto::new_provider_id() }
+        Provider {
+            opts,
+            dial_timeout: Duration::from_secs(10),
+            scrub_headers: false,
+            provider_id: tunnelproto::new_provider_id(),
+        }
     }
 
     /// Serves until the broker speaks another protocol version.
@@ -33,14 +39,14 @@ impl Provider {
         let sess = Session::server(conn);
         log::info!("connected to broker, accepting streams for {:?}", self.opts.endpoint);
         while let Ok(st) = sess.accept_stream().await {
-            tokio::spawn(handle(st, self.dial_timeout));
+            tokio::spawn(handle(st, self.dial_timeout, self.scrub_headers));
         }
         sess.close().await;
         status.transport_failed()
     }
 }
 
-async fn handle(mut st: Stream, dial_timeout: Duration) {
+async fn handle(mut st: Stream, dial_timeout: Duration, scrub: bool) {
     let target = match tunnelproto::read_target(&mut st).await {
         Ok(t) => t,
         Err(e) => {
@@ -64,5 +70,5 @@ async fn handle(mut st: Stream, dial_timeout: Duration) {
         }
     };
     log::debug!("handling stream to {target}");
-    relay::pump(st, tcp).await;
+    relay::pump(st, tcp, scrub).await;
 }

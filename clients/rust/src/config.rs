@@ -50,15 +50,15 @@ const CLIENT: &[(&str, Kind, bool)] = &[
     ("broker.endpoint", Str, true),
     ("broker.insecure_skip_verify", Bool, true),
     ("broker.auth_token", Str, true),
-    ("transport.poll_interval", Duration, false),
+    ("transport.poll_interval", Duration, true),
     ("transport.retry_backoff", Duration, true),
-    ("transport.coalesce_window", Duration, false),
+    ("transport.coalesce_window", Duration, true),
     ("transport.poll_mode", Str, true),
-    ("transport.poll_grace", Duration, false),
-    ("transport.upload_stream_preference", Str, false),
-    ("transport.upload_probe_timeout", Duration, false),
-    ("transport.prefer_websocket", Bool, false),
-    ("transport.prefer_resume", Bool, false),
+    ("transport.poll_grace", Duration, true),
+    ("transport.upload_stream_preference", Str, true),
+    ("transport.upload_probe_timeout", Duration, true),
+    ("transport.prefer_websocket", Bool, true),
+    ("transport.prefer_resume", Bool, true),
     ("logging.level", Str, true),
 ];
 
@@ -72,14 +72,14 @@ const BROKER: &[(&str, Kind, bool)] = &[
     ("server.unauthorized_redirect.url", Str, true),
     ("tunnel.poll_timeout", Duration, true),
     ("tunnel.session_timeout", Duration, true),
-    ("tunnel.coalesce_window", Duration, false),
-    ("tunnel.poll_buffer_size", Int, false),
-    ("tunnel.max_send_bytes", Int, false),
-    ("tunnel.high_water_warn", Int, false),
+    ("tunnel.coalesce_window", Duration, true),
+    ("tunnel.poll_buffer_size", Int, true),
+    ("tunnel.max_send_bytes", Int, true),
+    ("tunnel.high_water_warn", Int, true),
     ("tunnel.poll_mode", Str, true),
-    ("tunnel.enable_websocket", Bool, false),
-    ("tunnel.enable_resume", Bool, false),
-    ("tunnel.resume_grace", Duration, false),
+    ("tunnel.enable_websocket", Bool, true),
+    ("tunnel.enable_resume", Bool, true),
+    ("tunnel.resume_grace", Duration, true),
     ("auth.enabled", Bool, true),
     ("auth.token", Str, true),
     ("logging.level", Str, true),
@@ -87,7 +87,7 @@ const BROKER: &[(&str, Kind, bool)] = &[
 
 const CONSUMER: &[(&str, Kind, bool)] = &[("socks5.listen", Str, true)];
 const PROVIDER: &[(&str, Kind, bool)] =
-    &[("provider.scrub_headers", Bool, false), ("provider.dial_timeout", Duration, true)];
+    &[("provider.scrub_headers", Bool, true), ("provider.dial_timeout", Duration, true)];
 
 /// Every key of a role's file: its kind and whether this implementation
 /// acts on it (the rest are accepted and ignored).
@@ -124,6 +124,13 @@ impl Config {
 
     pub fn bool(&self, key: &str) -> bool {
         matches!(self.values.get(key), Some(Value::Bool(true)))
+    }
+
+    pub fn int(&self, key: &str) -> i64 {
+        match self.values.get(key) {
+            Some(Value::Int(i)) => *i,
+            _ => 0,
+        }
     }
 
     pub fn seconds(&self, key: &str) -> f64 {

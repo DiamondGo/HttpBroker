@@ -4,10 +4,11 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use pollmux::yamux::Stream;
-use pollmux::{Conn, Connector, Error};
+use pollmux::{Conn, Connector, Error, UploadPreference};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::scrub::Scrubber;
 use crate::tunnelproto;
 
 /// How often a provider refused because its endpoint has another provider
@@ -24,6 +25,14 @@ pub struct BrokerOptions {
     pub accept_invalid_certs: bool,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
+    /// pollmux's transport settings; zero durations mean its defaults.
+    pub poll_interval: Duration,
+    pub coalesce_window: Duration,
+    pub poll_grace: Duration,
+    pub upload_stream_preference: UploadPreference,
+    pub upload_probe_timeout: Duration,
+    pub prefer_websocket: bool,
+    pub prefer_resume: bool,
 }
 
 impl BrokerOptions {
@@ -36,6 +45,13 @@ impl BrokerOptions {
             accept_invalid_certs: false,
             initial_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(180),
+            poll_interval: Duration::from_millis(50),
+            coalesce_window: Duration::ZERO,
+            poll_grace: Duration::ZERO,
+            upload_stream_preference: UploadPreference::Auto,
+            upload_probe_timeout: Duration::ZERO,
+            prefer_websocket: false,
+            prefer_resume: false,
         }
     }
 
@@ -43,7 +59,20 @@ impl BrokerOptions {
         log::info!("connecting to broker {} as {role} for {:?}", self.broker_url, self.endpoint);
         let mut c = Connector::new(&self.broker_url)
             .prefer_stream(self.prefer_stream)
+            .upload_stream_preference(self.upload_stream_preference)
+            .prefer_websocket(self.prefer_websocket)
+            .prefer_resume(self.prefer_resume)
+            .poll_interval(self.poll_interval)
             .danger_accept_invalid_certs(self.accept_invalid_certs);
+        if !self.coalesce_window.is_zero() {
+            c = c.coalesce_window(self.coalesce_window);
+        }
+        if !self.poll_grace.is_zero() {
+            c = c.poll_grace(self.poll_grace);
+        }
+        if !self.upload_probe_timeout.is_zero() {
+            c = c.upload_probe_timeout(self.upload_probe_timeout);
+        }
         for (k, v) in tunnelproto::meta(role, &self.endpoint) {
             c = c.meta(k, v);
         }
@@ -53,7 +82,14 @@ impl BrokerOptions {
         if let Some(t) = &self.auth_token {
             c = c.auth_token(t);
         }
-        c.connect().await
+        let conn = c.connect().await?;
+        log::info!(
+            "connected to broker as {role}: session {}, transport {}, resumable {}",
+            conn.session_id(),
+            conn.transport(),
+            conn.resumable()
+        );
+        Ok(conn)
     }
 }
 
@@ -113,17 +149,48 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    tokio::io::copy(src, dst).await?;
+    tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(32 << 10, src), dst).await?;
     dst.shutdown().await
+}
+
+async fn copy_scrubbed_then_shutdown<R, W>(src: &mut R, dst: &mut W) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut scrubber = Scrubber::default();
+    let (mut buf, mut out) = (vec![0u8; 32 << 10], Vec::new());
+    loop {
+        let n = src.read(&mut buf).await?;
+        if n == 0 {
+            scrubber.finish(&mut out);
+        } else {
+            scrubber.feed(&buf[..n], &mut out);
+        }
+        dst.write_all(&out).await?;
+        out.clear();
+        if n == 0 {
+            return dst.shutdown().await;
+        }
+    }
 }
 
 /// Relays a yamux stream and a TCP connection until both directions have
 /// ended. Each direction half-closes its destination when its source ends;
 /// an error in either resets the stream.
-pub async fn pump(st: Stream, tcp: TcpStream) {
+/// With `scrub`, proxy headers are stripped from HTTP requests towards the
+/// target (the provider's scrub_headers).
+pub async fn pump(st: Stream, tcp: TcpStream, scrub: bool) {
     let (mut sr, mut sw) = tokio::io::split(st);
     let (mut tr, mut tw) = tcp.into_split();
-    let res = tokio::try_join!(copy_then_shutdown(&mut sr, &mut tw), copy_then_shutdown(&mut tr, &mut sw));
+    let to_target = async {
+        if scrub {
+            copy_scrubbed_then_shutdown(&mut sr, &mut tw).await
+        } else {
+            copy_then_shutdown(&mut sr, &mut tw).await
+        }
+    };
+    let res = tokio::try_join!(to_target, copy_then_shutdown(&mut tr, &mut sw));
     let st = sr.unsplit(sw);
     if let Err(e) = res {
         log::debug!("relay ended with error: {e}");

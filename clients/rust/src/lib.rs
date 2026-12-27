@@ -7,6 +7,7 @@ pub mod config;
 pub mod consumer;
 pub mod provider;
 pub mod relay;
+mod scrub;
 pub mod tunnelproto;
 
 pub use broker::{Broker, BrokerConfig};

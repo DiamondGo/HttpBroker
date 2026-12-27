@@ -43,13 +43,9 @@ def test_scalars_like_go(c):
     assert got == (c["type"], c["value"])
 
 
-def test_unknown_and_ignored_keys():
-    values, unknown = config.load(str(ROOT / "docs/vectors/config/broker-full.yaml"), "broker")
+def test_unknown_keys():
+    _, unknown = config.load(str(ROOT / "docs/vectors/config/broker-full.yaml"), "broker")
     assert unknown == ["server.not_a_key"]
-    assert config.ignored(values, "broker") == [
-        "tunnel.coalesce_window", "tunnel.enable_resume", "tunnel.enable_websocket",
-        "tunnel.max_send_bytes", "tunnel.poll_buffer_size", "tunnel.resume_grace",
-    ]
 
 
 @pytest.mark.parametrize("s,ns", [

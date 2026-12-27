@@ -24,7 +24,8 @@ python -m httpbroker consumer --broker-url https://broker.example.com --endpoint
 The bearer token is read from `--token` or `HTTPBROKER_TOKEN`; a broker
 given one requires it. `--batch` disables streamed download in a client,
 for paths whose proxies buffer long responses, and makes a broker offer
-batch polling only. Broker flags: `--listen`, `--poll-timeout`,
+batch polling only. `--scrub-headers` makes a provider strip proxy headers
+from plain HTTP requests. Broker flags: `--listen`, `--poll-timeout`,
 `--session-timeout`, `--status` (serve `GET /status`), `--redirect-url`
 (answer unauthorized and unknown requests with a 302), `--tls-cert` and
 `--tls-key`; see `python -m httpbroker --help`.
@@ -33,23 +34,18 @@ batch polling only. Broker flags: `--listen`, `--poll-timeout`,
 ([configs/](../../configs/)); flags override it, and the token falls back to
 `HTTPBROKER_TOKEN` last (`--no-batch`, `--no-status` and
 `--no-insecure-skip-verify` turn off what a file turns on). Without `-c` no
-file is read. Keys for what this
-implementation lacks (WebSocket, resume, coalescing, header scrubbing, the
-Go transport tuning) are ignored, with an info line naming those that are
-set; unknown keys get a warning.
+file is read. Every key the Go programs read is acted on; unknown keys get
+a warning.
 
 ```sh
 python -m httpbroker broker -c configs/broker.yaml
 python -m httpbroker consumer -c configs/consumer.yaml --endpoint office
 ```
 
-Compared with the Go programs:
-
-- transport: the clients use batch upload with batch or streamed download;
-  the broker serves batch and streamed polling, streamed upload included.
-  Neither offers WebSocket or resumable sessions, and both fall back when
-  the other side asks for them;
-- the provider does not scrub headers.
+It does everything the Go programs do: batch, streamed and WebSocket
+transports, resumable sessions (`transport.prefer_resume`,
+`tunnel.enable_resume`), the transport tuning keys, and header scrubbing in
+the provider (`provider.scrub_headers`, `--scrub-headers`).
 
 ## Tests
 

@@ -15,22 +15,14 @@ log = logging.getLogger("httpbroker.provider")
 
 
 class Provider:
-    def __init__(self, opts: BrokerOptions, dial_timeout: float = 10.0) -> None:
+    def __init__(self, opts: BrokerOptions, dial_timeout: float = 10.0, scrub_headers: bool = False) -> None:
         self.opts = opts
         self.dial_timeout = dial_timeout
+        self.scrub_headers = scrub_headers
         self.provider_id = tunnelproto.new_provider_id()
 
     async def _connect(self) -> pollmux.Conn:
-        o = self.opts
-        log.info("connecting to broker %s as provider for %r", o.broker_url, o.endpoint)
-        return await pollmux.Connector(
-            o.broker_url,
-            auth_token=o.auth_token,
-            meta={**o.extra_meta, **tunnelproto.meta(tunnelproto.ROLE_PROVIDER, o.endpoint),
-                  tunnelproto.META_PROVIDER_ID: self.provider_id},
-            prefer_stream=o.prefer_stream,
-            verify=o.verify,
-        ).connect()
+        return await self.opts.connect(tunnelproto.ROLE_PROVIDER, {tunnelproto.META_PROVIDER_ID: self.provider_id})
 
     async def _serve(self, conn: pollmux.Conn) -> None:
         # The broker opens streams towards the provider (§4).
@@ -70,7 +62,7 @@ class Provider:
                 await st.close()
             return
         log.debug("handling stream to %s", target)
-        await pump(st, reader, writer)
+        await pump(st, reader, writer, self.scrub_headers)
 
     async def run(self) -> None:
         await reconnect_loop(self._connect, self._serve, self.opts)

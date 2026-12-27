@@ -9,7 +9,7 @@ description = "Python consumer, provider and broker for HttpBroker"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "pollmux[server] @ git+https://github.com/DiamondGo/pollmux-py@v0.1.0",
+    "pollmux[server] @ git+https://github.com/DiamondGo/pollmux-py@v0.2.0",
     "PyYAML>=6",
 ]
 
