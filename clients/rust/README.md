@@ -26,10 +26,11 @@ in a client and streamed polling in a broker, and the broker takes
 ([configs/](../../configs/)); flags override it, and the token falls back to
 `HTTPBROKER_TOKEN` last (`--no-batch`, `--no-status` and
 `--no-insecure-skip-verify` turn off what a file turns on). Without `-c` no
-file is read. Keys for what this
-implementation lacks (WebSocket, resume, coalescing, header scrubbing, the
-Go transport tuning) are ignored, with an info line naming those that are
-set; unknown keys get a warning.
+file is read. Every key the Go programs read is acted on — WebSocket and
+resume (`tunnel.enable_websocket`, `tunnel.enable_resume`,
+`transport.prefer_websocket`, `transport.prefer_resume`, ...), the upload
+mode and probe, coalescing, poll grace and `provider.scrub_headers`
+included; unknown keys get a warning.
 
 ```sh
 httpbroker-rs broker -c configs/broker.yaml
@@ -39,10 +40,9 @@ httpbroker-rs consumer -c configs/consumer.yaml --endpoint office
 The crate is also a library: `Broker` gives an axum `Router` to serve or
 embed, and `Consumer` and `Provider` run on a caller's tokio runtime.
 
-Compared with the Go programs: the clients use batch upload with batch or
-streamed download, the broker serves batch and streamed polling (streamed
-upload included), neither offers WebSocket or resumable sessions, and the
-provider does not scrub headers.
+They do everything the Go programs do: batch, streamed (probed or not) and
+WebSocket transports, resumable sessions that survive the connection to the
+broker being cut, and the provider's header scrubbing.
 
 ## Tests
 

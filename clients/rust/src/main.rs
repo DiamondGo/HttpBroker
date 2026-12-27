@@ -351,7 +351,9 @@ async fn run_broker(a: Args) -> Result<(), String> {
             h.graceful_shutdown(Some(Duration::from_secs(5)));
         });
         log::info!("broker listening on https://{addr}");
-        axum_server::bind_rustls(addr, tls)
+        let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls).acceptor(axum_server::accept::NoDelayAcceptor);
+        axum_server::bind(addr)
+            .acceptor(acceptor)
             .handle(handle)
             .serve(router.into_make_service())
             .await

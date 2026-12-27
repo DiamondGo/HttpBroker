@@ -625,13 +625,13 @@ httpbroker-rs consumer --broker-url http://BROKER_IP:8080 --endpoint vpn1 --toke
 
 `--broker-url` is the broker's base URL (the `/tunnel` path is added by the client). The broker also takes `--batch` (batch polling only), `--poll-timeout`, `--session-timeout`, `--redirect-url`, `--tls-cert` and `--tls-key`; the token can also come from `HTTPBROKER_TOKEN`.
 
-Both also read the Go binaries' YAML config files with `-c`/`--config`, e.g. `httpbroker-rs broker -c configs/broker.yaml`; flags override the file, as with Go (`--no-batch`, `--no-status` and `--no-insecure-skip-verify` turn off what the file turns on). There is no default config path: without `-c` only flags and built-in defaults apply. Keys for features they lack (WebSocket, resume, coalescing, header scrubbing and other Go transport tuning) are accepted and ignored, with a log line naming those that are set; unknown keys are logged as warnings.
+Both also read the Go binaries' YAML config files with `-c`/`--config`, e.g. `httpbroker-rs broker -c configs/broker.yaml`; flags override the file, as with Go (`--no-batch`, `--no-status` and `--no-insecure-skip-verify` turn off what the file turns on). There is no default config path: without `-c` only flags and built-in defaults apply. The Rust version acts on every key the Go binaries read. The Python version accepts the keys for features it lacks (WebSocket, resume, coalescing, header scrubbing and other Go transport tuning) and ignores them, with a log line naming those that are set. Unknown keys are logged as warnings by both.
 
-Compared with the Go binaries, the Python and Rust versions:
+The Rust version does everything the Go binaries do — batch, streamed and WebSocket transports, resumable sessions, and header scrubbing in the provider — and mixes with them in any role. Compared with the Go binaries, the Python version:
 
-- do not offer or request WebSocket or resumable sessions — they fall back, so a Go client configured for them still works with a Python or Rust broker, and vice versa;
-- use batch upload with batch or streamed download on the client side; the brokers serve streamed upload too;
-- have no header scrubbing in the provider.
+- does not offer or request WebSocket or resumable sessions — it falls back, so a Go or Rust client configured for them still works with a Python broker, and vice versa;
+- uses batch upload with batch or streamed download on the client side; its broker serves streamed upload too;
+- has no header scrubbing in the provider.
 
 ### Tests
 

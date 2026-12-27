@@ -697,26 +697,28 @@ class KillProxy:
             for s in (src, dst):
                 self._drop(s)
 
+    @staticmethod
+    def _reset(s: socket.socket) -> None:
+        # shutdown first: close alone neither wakes the other pump thread
+        # blocked in recv on s nor sends the RST while that recv holds it.
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        s.close()
+
     def _drop(self, s: socket.socket) -> None:
         with self.lock:
             self.conns.discard(s)
-        try:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            s.close()
-        except OSError:
-            pass
+        self._reset(s)
 
     def kill_all(self) -> None:
         with self.lock:
             conns, self.conns = self.conns, set()
             self.cuts += 1
         for s in conns:
-            try:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            s.close()
+            self._reset(s)
 
     def close(self) -> None:
         self.listener.close()
@@ -731,9 +733,15 @@ RESUME_TRANSPORTS = {
     "stream-download": ("stream", "  upload_stream_preference: batch\n  prefer_resume: true\n  poll_grace: 2s\n"),
     "batch": ("batch", "  upload_stream_preference: batch\n  prefer_resume: true\n"),
 }
-RESUME_IMPLS = [i for i in IMPLS if i in os.environ.get("INTEROP_RESUME_IMPLS", "go,py,rs").split(",")]
+RESUME_IMPLS = [i for i in IMPLS if i in os.environ.get("INTEROP_RESUME_IMPLS", "go,rs").split(",")]
 RESUME_CASES = [(b, c, p) for b in RESUME_IMPLS for c in RESUME_IMPLS for p in RESUME_IMPLS
                 if len({b, c, p}) > 1 or b == c == p]
+
+
+def websocket_logged(log: Path) -> bool:
+    """Whether a client's log says it connected over WebSocket."""
+    text = log.read_text(errors="replace")
+    return '"transport":"websocket"' in text or "transport websocket" in text
 
 
 def resumes_logged(c: Cluster) -> int:
@@ -762,9 +770,16 @@ def test_resumable_tunnel_survives_cuts(make_cluster, broker, consumer, provider
         eventually(resumable, 20, "both sessions resumable")
         before = c.status()
         assert before["total_sessions"] == before["resumable_sessions"] == 2, before
+        clients = [*c.workdir.glob("*-provider-*.log"), *c.workdir.glob("*-consumer-*.log")]
+        assert len(clients) == 2, clients
+        for log in clients:
+            assert websocket_logged(log) == (transport == "websocket"), f"{log.name}: wrong transport"
 
         async def body():
             async with echo_server() as echo:
+                # Until a stream has gone through, a client may still be
+                # dialing its first transport, which no resume covers.
+                await round_trip_eventually(socks, echo, 1000)
                 size, piece = 3_000_000, 50_000
                 data = random.Random(7).randbytes(size)
                 reader, writer = await socks_connect(socks, "127.0.0.1", echo)

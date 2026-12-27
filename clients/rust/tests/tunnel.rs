@@ -259,6 +259,15 @@ async fn resumable_tunnel_survives_kills() {
         })
         .await;
         let ids: Vec<String> = broker.server.sessions().iter().map(|s| s.id().to_string()).collect();
+        let stream_upload = upload == pollmux::UploadPreference::Stream;
+        for s in broker.server.sessions() {
+            assert_eq!(
+                (s.websocket(), !ws && s.stream_download(), !ws && s.stream_upload()),
+                (ws, stream, stream_upload),
+                "negotiated transport of {}",
+                s.id()
+            );
+        }
 
         let (rep, s) = socks_connect(socks, echo).await;
         assert_eq!(rep, 0);
@@ -309,9 +318,10 @@ async fn websocket_and_resume_need_the_token() {
     assert!(r.starts_with("HTTP/1.1 401"), "{r}");
 }
 
-/// A 401 given before a streamed request body arrived still reaches a
-/// client that writes its whole body first, as a proxy streaming requests
-/// does.
+/// A request rejected before its handler reads the body (a 401 from the
+/// token check) is answered once the late-arriving body has been drained,
+/// as Go's net/http does, so a client that writes its whole body before
+/// reading — a proxy streaming requests, say — gets the answer, not a reset.
 #[tokio::test(flavor = "multi_thread")]
 async fn early_answers_survive_a_late_body() {
     let (_broker, base, _bg) = start_broker(BrokerConfig {
