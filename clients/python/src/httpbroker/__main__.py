@@ -8,6 +8,8 @@ import logging
 import os
 import ssl
 
+import pollmux
+
 from . import config
 from .consumer import Consumer
 from .provider import Provider
@@ -29,6 +31,13 @@ def pick(flag, file, default):
     return default if file in ("", 0, False) else file
 
 
+def pick_secs(flag, file: float, default: float) -> float:
+    """pick for durations: a negative file value also means the default."""
+    if flag is not None:
+        return flag
+    return file if file > 0 else default
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="httpbroker")
     p.add_argument("role", choices=["consumer", "provider", "broker"])
@@ -45,6 +54,8 @@ def main() -> None:
     c.add_argument("--retry-backoff", type=float, help="initial reconnect backoff, seconds (default 1)")
     c.add_argument("--socks5-listen", help="consumer: SOCKS5 listen host:port (default 127.0.0.1:1080)")
     c.add_argument("--dial-timeout", type=float, help="provider: target dial timeout, seconds (default 10)")
+    c.add_argument("--scrub-headers", action=argparse.BooleanOptionalAction,
+                   help="provider: strip proxy headers from HTTP requests")
     b = p.add_argument_group("broker")
     b.add_argument("--listen", help="host:port to listen on (default :8080)")
     b.add_argument("--poll-timeout", type=float, help="long-poll timeout, seconds (default 30)")
@@ -70,9 +81,6 @@ def main() -> None:
     logging.basicConfig(level=level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if unknown:
         log.warning("config %s: unknown keys ignored: %s", a.config, ", ".join(unknown))
-    if ignored := config.ignored(cfg, a.role):
-        log.info("config %s: not supported by the Python implementation, ignored: %s",
-                 a.config, ", ".join(ignored))
 
     if a.role == "broker":
         app = _broker(p, a, cfg)
@@ -87,19 +95,35 @@ def main() -> None:
             p.error(f"{a.role} needs --broker-url and --endpoint (or broker.url and broker.endpoint)")
         if a.retry_backoff is not None and a.retry_backoff <= 0:
             p.error("--retry-backoff must be positive")
-        backoff = cfg["transport.retry_backoff"]
+        upload = cfg["transport.upload_stream_preference"]
+        try:
+            pollmux.parse_upload_preference(upload)
+        except ValueError:
+            p.error(f'transport.upload_stream_preference must be "", "stream" or "batch", got {upload!r}')
         opts = BrokerOptions(
             broker_url=broker_url,
             endpoint=endpoint,
             auth_token=pick(a.token, cfg["broker.auth_token"], os.environ.get("HTTPBROKER_TOKEN")),
             prefer_stream=not batch,
             verify=not pick(a.insecure_skip_verify, cfg["broker.insecure_skip_verify"], False),
-            initial_backoff=pick(a.retry_backoff, backoff if backoff > 0 else 0, 1.0),
+            initial_backoff=pick_secs(a.retry_backoff, cfg["transport.retry_backoff"], 1.0),
+            poll_interval=pick_secs(None, cfg["transport.poll_interval"], 0.05),
+            coalesce_window=max(0.0, cfg["transport.coalesce_window"]),
+            poll_grace=max(0.0, cfg["transport.poll_grace"]),
+            upload_stream_preference=upload,
+            upload_probe_timeout=max(0.0, cfg["transport.upload_probe_timeout"]),
+            prefer_websocket=cfg["transport.prefer_websocket"],
+            prefer_resume=cfg["transport.prefer_resume"],
         )
-        log.info("%s for endpoint %r via %s, %s poll mode", a.role, endpoint, broker_url,
-                 "batch" if batch else "stream")
+        log.info("%s for endpoint %r via %s, %s poll mode, upload %s, websocket %s, resume %s", a.role,
+                 endpoint, broker_url, "batch" if batch else "stream", upload or "auto",
+                 str(opts.prefer_websocket).lower(), str(opts.prefer_resume).lower())
         if a.role == "provider":
-            app = Provider(opts, dial_timeout=pick(a.dial_timeout, cfg["provider.dial_timeout"], 10.0)).run()
+            app = Provider(
+                opts,
+                dial_timeout=pick_secs(a.dial_timeout, cfg["provider.dial_timeout"], 10.0),
+                scrub_headers=pick(a.scrub_headers, cfg["provider.scrub_headers"], False),
+            ).run()
         else:
             host, port = split_listen(pick(a.socks5_listen, cfg["socks5.listen"], "127.0.0.1:1080"))
             app = Consumer(opts, listen_host=host, listen_port=port).run()
@@ -130,10 +154,20 @@ def _broker(p: argparse.ArgumentParser, a: argparse.Namespace, cfg: dict):
         mode = config.poll_mode(cfg, "tunnel.poll_mode")
         if a.batch is not None:
             mode = "batch" if a.batch else "stream"
+        if cfg["tunnel.resume_grace"] < 0:
+            raise ValueError(f"tunnel.resume_grace={cfg['tunnel.resume_grace']}s must not be negative "
+                             "(omit it or set 0 for the default)")
         broker = Broker(BrokerConfig(
             poll_mode=mode,
             poll_timeout=pick(a.poll_timeout, cfg["tunnel.poll_timeout"], 30.0),
             session_timeout=pick(a.session_timeout, cfg["tunnel.session_timeout"], 60.0),
+            coalesce_window=max(0.0, cfg["tunnel.coalesce_window"]),
+            poll_buffer_bytes=max(0, cfg["tunnel.poll_buffer_size"]),
+            max_send_bytes=max(0, cfg["tunnel.max_send_bytes"]),
+            high_water_warn=max(0, cfg["tunnel.high_water_warn"]),
+            enable_websocket=cfg["tunnel.enable_websocket"],
+            enable_resume=cfg["tunnel.enable_resume"],
+            resume_grace=cfg["tunnel.resume_grace"],
             auth_token=pick(a.token, token, os.environ.get("HTTPBROKER_TOKEN") or ""),
             status_endpoint=pick(a.status, cfg["server.status_endpoint_enabled"], False),
             redirect_url=pick(a.redirect_url, redirect, ""),

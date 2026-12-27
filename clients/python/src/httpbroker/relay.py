@@ -11,6 +11,9 @@ from typing import Awaitable, Callable
 
 import pollmux
 
+from . import tunnelproto
+from .scrub import Scrubber
+
 log = logging.getLogger("httpbroker")
 
 COPY_CHUNK = 64 << 10
@@ -20,17 +23,26 @@ COPY_CHUNK = 64 << 10
 CONFLICT_RETRY = 5.0
 
 
-async def pump(stream: pollmux.Stream, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def pump(
+    stream: pollmux.Stream, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, scrub: bool = False
+) -> None:
     """Relay a yamux stream and a TCP connection until both directions end.
 
     Each direction half-closes its destination when its source ends
-    (docs/PROTOCOL.md §6.5); an error in either aborts both.
+    (docs/PROTOCOL.md §6.5); an error in either aborts both. With scrub,
+    proxy headers are stripped from HTTP requests towards the target (the
+    provider's scrub_headers).
     """
 
     async def stream_to_tcp():
+        scrubber = Scrubber() if scrub else None
         while chunk := await stream.read(COPY_CHUNK):
+            if scrubber is not None:
+                chunk = scrubber.feed(chunk)
             writer.write(chunk)
             await writer.drain()
+        if scrubber is not None:
+            writer.write(scrubber.finish())
         if writer.can_write_eof():
             writer.write_eof()
 
@@ -68,6 +80,37 @@ class BrokerOptions:
     initial_backoff: float = 1.0
     max_backoff: float = 180.0
     extra_meta: dict[str, str] = field(default_factory=dict)
+    # pollmux's transport settings; zero means its defaults.
+    poll_interval: float = 0.05
+    coalesce_window: float = 0.0
+    poll_grace: float = 0.0
+    upload_stream_preference: str = pollmux.UPLOAD_AUTO
+    upload_probe_timeout: float = 0.0
+    prefer_websocket: bool = False
+    prefer_resume: bool = False
+
+    async def connect(self, role: str, extra: dict[str, str] | None = None) -> pollmux.Conn:
+        log.info("connecting to broker %s as %s for %r", self.broker_url, role, self.endpoint)
+        optional = {
+            "coalesce_window": self.coalesce_window,
+            "poll_grace": self.poll_grace,
+            "upload_probe_timeout": self.upload_probe_timeout,
+        }
+        conn = await pollmux.Connector(
+            self.broker_url,
+            auth_token=self.auth_token,
+            meta={**self.extra_meta, **tunnelproto.meta(role, self.endpoint), **(extra or {})},
+            prefer_stream=self.prefer_stream,
+            upload_stream_preference=self.upload_stream_preference,
+            prefer_websocket=self.prefer_websocket,
+            prefer_resume=self.prefer_resume,
+            poll_interval=self.poll_interval,
+            verify=self.verify,
+            **{k: v for k, v in optional.items() if v > 0},
+        ).connect()
+        log.info("connected to broker as %s: session %s, transport %s, resumable %s",
+                 role, conn.session_id, conn.transport, str(conn.resumable).lower())
+        return conn
 
 
 async def reconnect_loop(

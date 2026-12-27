@@ -56,24 +56,6 @@ SCHEMA: dict[str, dict[str, str]] = {
     "provider": {**_CLIENT, "provider.scrub_headers": BOOL, "provider.dial_timeout": DUR},
 }
 
-# Keys this implementation reads; the rest are accepted and ignored.
-SUPPORTED: dict[str, set[str]] = {
-    "broker": {
-        "server.listen", "server.tls.enabled", "server.tls.cert_file", "server.tls.key_file",
-        "server.status_endpoint_enabled", "server.unauthorized_redirect.enabled",
-        "server.unauthorized_redirect.url", "tunnel.poll_timeout", "tunnel.session_timeout",
-        "tunnel.poll_mode", "auth.enabled", "auth.token", "logging.level",
-    },
-    "consumer": {
-        "broker.url", "broker.endpoint", "broker.insecure_skip_verify", "broker.auth_token",
-        "transport.retry_backoff", "transport.poll_mode", "logging.level", "socks5.listen",
-    },
-    "provider": {
-        "broker.url", "broker.endpoint", "broker.insecure_skip_verify", "broker.auth_token",
-        "transport.retry_backoff", "transport.poll_mode", "logging.level", "provider.dial_timeout",
-    },
-}
-
 LOG_LEVELS = {"debug", "info", "warn", "warning", "error", "dpanic", "panic", "fatal"}
 
 _UNITS = {"ns": 1, "us": 1_000, "µs": 1_000, "μs": 1_000, "ms": 1_000_000,
@@ -427,12 +409,6 @@ def parse(content: str, role: str, name: str = "config") -> tuple[dict[str, Any]
                 raise ConfigError(f"{field}: expected a value, got a mapping")
     unknown = sorted(k for k in flat if k not in schema and k not in sections)
     return out, unknown
-
-
-def ignored(values: dict[str, Any], role: str) -> list[str]:
-    """Keys set to something other than their zero value that this
-    implementation does not act on."""
-    return sorted(k for k, v in values.items() if k not in SUPPORTED[role] and v != ZERO[SCHEMA[role][k]])
 
 
 def poll_mode(values: dict[str, Any], key: str) -> str:

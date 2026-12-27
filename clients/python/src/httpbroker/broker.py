@@ -13,7 +13,16 @@ from typing import Any
 
 import pollmux
 from aiohttp import web
-from pollmux.server import DisconnectReason, Hooks, Server, ServerConfig, ServerSession, StatusError
+from pollmux.server import (
+    DEFAULT_RESUME_GRACE,
+    MAX_RESUME_GRACE,
+    DisconnectReason,
+    Hooks,
+    Server,
+    ServerConfig,
+    ServerSession,
+    StatusError,
+)
 
 from . import __version__, tunnelproto
 
@@ -22,6 +31,11 @@ log = logging.getLogger("httpbroker.broker")
 MAX_ENDPOINTS = 1024
 BROKEN_POLL_GRACE = 5.0
 FAST_REAPER_INTERVAL = 2.0
+# How long a resumable provider must have had nothing attached before a new
+# stream towards it is logged at info as stalled; a healthy pure-batch
+# provider is detached for a round trip plus its poll_interval after every
+# idle poll, so this stays well above that.
+PROVIDER_DETACHED_NOTICE = 5.0
 COPY_CHUNK = 64 << 10
 
 
@@ -210,6 +224,16 @@ class BrokerConfig:
     poll_mode: str = "stream"
     poll_timeout: float = 30.0
     session_timeout: float = 60.0
+    # Zero means pollmux's default, for this and the sizes below.
+    coalesce_window: float = 0.0
+    poll_buffer_bytes: int = 0
+    max_send_bytes: int = 0
+    # Logs once when a session buffers this many bytes; 0 disables it.
+    high_water_warn: int = 0
+    enable_websocket: bool = False
+    enable_resume: bool = False
+    # Zero means pollmux's default (30 s); at most 5 min.
+    resume_grace: float = 0.0
     auth_token: str = ""
     status_endpoint: bool = False
     redirect_url: str = ""
@@ -234,10 +258,34 @@ class Broker:
     def __init__(self, config: BrokerConfig | None = None) -> None:
         self.config = config or BrokerConfig()
         c = self.config
+        if c.resume_grace > MAX_RESUME_GRACE:
+            raise ValueError(
+                f"tunnel.resume_grace={c.resume_grace}s exceeds the maximum of {MAX_RESUME_GRACE:.0f}s"
+            )
+        d = ServerConfig()
+        self.resume_grace = c.resume_grace or DEFAULT_RESUME_GRACE
+        pcfg = ServerConfig(
+            poll_mode=c.poll_mode,
+            poll_timeout=c.poll_timeout,
+            session_timeout=c.session_timeout,
+            coalesce_window=c.coalesce_window or d.coalesce_window,
+            poll_buffer_bytes=c.poll_buffer_bytes or d.poll_buffer_bytes,
+            max_send_bytes=c.max_send_bytes or d.max_send_bytes,
+            high_water_warn=c.high_water_warn,
+            enable_websocket=c.enable_websocket,
+            enable_resume=c.enable_resume,
+            resume_grace=self.resume_grace,
+        )
+        pcfg.check()
         self.registry = Registry()
         self.server = Server(
-            ServerConfig(poll_mode=c.poll_mode, poll_timeout=c.poll_timeout, session_timeout=c.session_timeout),
-            Hooks(authenticate=self._authenticate, on_connect=self._on_connect, on_disconnect=self._on_disconnect),
+            pcfg,
+            Hooks(
+                authenticate=self._authenticate,
+                on_connect=self._on_connect,
+                on_poll_dropped=self._on_poll_dropped,
+                on_disconnect=self._on_disconnect,
+            ),
         )
         self._tasks: set[asyncio.Task] = set()
         self._broken_polls: dict[str, float] = {}
@@ -248,7 +296,9 @@ class Broker:
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._auth_middleware])
         app.router.add_post("/tunnel/connect", self.server.connect_handler)
-        app.router.add_post("/tunnel/{id}/poll", self._poll)
+        app.router.add_post("/tunnel/{id}/poll", self.server.poll_handler)
+        app.router.add_get("/tunnel/{id}/ws", self.server.websocket_handler)
+        app.router.add_post("/tunnel/{id}/resume", self.server.resume_handler)
         app.router.add_delete("/tunnel/{id}", self.server.delete_handler)
         if self.config.status_endpoint:
             app.router.add_get("/status", self._status)
@@ -295,20 +345,11 @@ class Broker:
             )
         return await handler(request)
 
-    async def _poll(self, request: web.Request) -> web.StreamResponse:
-        try:
-            resp = await self.server.poll_handler(request)
-        except asyncio.CancelledError:
-            self._mark_broken_poll(request.match_info["id"])
-            raise
-        if request.transport is None or request.transport.is_closing():
-            self._mark_broken_poll(request.match_info["id"])
-        return resp
-
-    def _mark_broken_poll(self, session_id: str) -> None:
-        s = self.server.get(session_id)
-        if s is not None and not s.closed:
-            self._broken_polls[session_id] = time.monotonic()
+    def _on_poll_dropped(self, s: ServerSession) -> None:
+        # A resumable session's transport dropping is what resume is for;
+        # pollmux's sweeper retires it once its grace runs out.
+        if not s.closed and not s.resumable:
+            self._broken_polls[s.id] = time.monotonic()
 
     def sweep_broken_polls(self) -> None:
         """§8: evict a session whose poll connection dropped and that has
@@ -319,7 +360,7 @@ class Broker:
                 continue
             del self._broken_polls[sid]
             s = self.server.get(sid)
-            if s is None or s.closed:
+            if s is None or s.closed or s.resumable:
                 continue
             if self.server.close_if_idle(s, DisconnectReason.SERVER_CLOSE):
                 log.info(
@@ -335,24 +376,30 @@ class Broker:
             self.sweep_broken_polls()
 
     async def _status(self, _request: web.Request) -> web.Response:
-        endpoints = [
-            {
+        now = asyncio.get_running_loop().time()
+        endpoints = []
+        for ep in sorted(self.registry.endpoints.values(), key=lambda e: e.name):
+            deadline = ep.provider.resume_deadline if ep.provider is not None else None
+            e: dict[str, Any] = {
                 "name": ep.name,
                 "has_provider": ep.provider is not None,
                 "consumer_count": len(ep.consumers),
-                "provider_resumable": False,
-                "provider_detached": False,
-                "resumable_consumer_count": 0,
+                "provider_resumable": ep.provider is not None and ep.provider.resumable,
+                "provider_detached": deadline is not None,
+                "resumable_consumer_count": sum(1 for c in ep.consumers.values() if c.resumable),
             }
-            for ep in self.registry.endpoints.values()
-        ]
+            if deadline is not None:
+                e["provider_resume_grace_left"] = go_duration_ms(max(0.0, deadline - now))
+            endpoints.append(e)
+        sessions = self.server.sessions()
+        resumable = [s for s in sessions if s.resumable]
         return web.json_response(
             {
                 "version": self.config.version,
                 "endpoints": endpoints,
-                "total_sessions": len(self.server.sessions()),
-                "resumable_sessions": 0,
-                "detached_resumable_sessions": 0,
+                "total_sessions": len(sessions),
+                "resumable_sessions": len(resumable),
+                "detached_resumable_sessions": sum(1 for s in resumable if s.resume_deadline is not None),
             }
         )
 
@@ -381,7 +428,15 @@ class Broker:
         else:
             self.registry.add_consumer(endpoint, s)
             self._spawn(self._handle_consumer(s, endpoint))
-        log.info("session created %s role=%s endpoint=%r", s.id, role, endpoint)
+        if s.websocket:
+            transport = "websocket"
+        else:
+            mode = lambda streamed: "stream" if streamed else "batch"  # noqa: E731
+            transport = f"download {mode(s.stream_download)} upload {mode(s.stream_upload)}"
+        log.info(
+            "session created %s role=%s endpoint=%r transport=%s resumable=%s",
+            s.id, role, endpoint, transport, str(s.resumable).lower(),
+        )
 
     def _on_disconnect(self, s: ServerSession, reason: DisconnectReason) -> None:
         role, endpoint = s.meta.get(tunnelproto.META_ROLE, ""), s.meta.get(tunnelproto.META_ENDPOINT, "")
@@ -447,6 +502,10 @@ class Broker:
             with contextlib.suppress(Exception):
                 await cst.close()
             return
+        # Opening succeeds at once even while a resumable provider is
+        # detached, but nothing moves until it resumes, so a new request can
+        # wait up to the resume grace.
+        self._log_detached_provider(endpoint, target)
         try:
             pst = await pys.open_stream()
             await pst.write(tunnelproto.encode_target(target))
@@ -456,6 +515,40 @@ class Broker:
                 await cst.close()
             return
         await bridge(cst, pst)
+
+    def _log_detached_provider(self, endpoint: str, target: str) -> None:
+        ep = self.registry.endpoints.get(endpoint)
+        deadline = ep.provider.resume_deadline if ep is not None and ep.provider is not None else None
+        if deadline is None:
+            return
+        left = max(0.0, deadline - asyncio.get_running_loop().time())
+        if self.resume_grace - left >= PROVIDER_DETACHED_NOTICE:
+            log.info(
+                "provider transport is detached; stream will stall until it resumes "
+                "(endpoint=%r target=%s resume_grace_left=%s)", endpoint, target, go_duration_ms(left),
+            )
+        else:
+            log.debug(
+                "provider has no transport attached; stream waits for its next poll or resume "
+                "(endpoint=%r target=%s resume_grace_left=%s)", endpoint, target, go_duration_ms(left),
+            )
+
+
+def go_duration_ms(seconds: float) -> str:
+    """Go's time.Duration.String() of a duration truncated to milliseconds."""
+    ms = int(seconds * 1000)
+    if ms == 0:
+        return "0s"
+    if ms < 1000:
+        return f"{ms}ms"
+    h, m, sec, frac = ms // 3_600_000, ms // 60_000 % 60, ms // 1000 % 60, ms % 1000
+    out = f"{h}h" if h else ""
+    if h or m:
+        out += f"{m}m"
+    out += str(sec)
+    if frac:
+        out += f".{frac:03d}".rstrip("0")
+    return out + "s"
 
 
 async def serve(broker: Broker, host: str, port: int, ssl_context: ssl.SSLContext | None = None) -> None:

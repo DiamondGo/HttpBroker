@@ -733,7 +733,7 @@ RESUME_TRANSPORTS = {
     "stream-download": ("stream", "  upload_stream_preference: batch\n  prefer_resume: true\n  poll_grace: 2s\n"),
     "batch": ("batch", "  upload_stream_preference: batch\n  prefer_resume: true\n"),
 }
-RESUME_IMPLS = [i for i in IMPLS if i in os.environ.get("INTEROP_RESUME_IMPLS", "go,rs").split(",")]
+RESUME_IMPLS = [i for i in IMPLS if i in os.environ.get("INTEROP_RESUME_IMPLS", "go,py,rs").split(",")]
 RESUME_CASES = [(b, c, p) for b in RESUME_IMPLS for c in RESUME_IMPLS for p in RESUME_IMPLS
                 if len({b, c, p}) > 1 or b == c == p]
 
@@ -770,11 +770,6 @@ def test_resumable_tunnel_survives_cuts(make_cluster, broker, consumer, provider
         eventually(resumable, 20, "both sessions resumable")
         before = c.status()
         assert before["total_sessions"] == before["resumable_sessions"] == 2, before
-        clients = [*c.workdir.glob("*-provider-*.log"), *c.workdir.glob("*-consumer-*.log")]
-        assert len(clients) == 2, clients
-        for log in clients:
-            assert websocket_logged(log) == (transport == "websocket"), f"{log.name}: wrong transport"
-
         async def body():
             async with echo_server() as echo:
                 # Until a stream has gone through, a client may still be
@@ -800,6 +795,12 @@ def test_resumable_tunnel_survives_cuts(make_cluster, broker, consumer, provider
 
         run(body)
         assert proxy.cuts >= 3
+        # Only now has every client surely logged its transport: a client
+        # logs it once its connect returns, after the broker counts it.
+        clients = [*c.workdir.glob("*-provider-*.log"), *c.workdir.glob("*-consumer-*.log")]
+        assert len(clients) == 2, clients
+        for log in clients:
+            assert websocket_logged(log) == (transport == "websocket"), f"{log.name}: wrong transport"
         after = c.status()
         assert after["total_sessions"] == 2 and after["resumable_sessions"] == 2, after
         eventually(lambda: resumes_logged(c) > 0, 5, "a resume in the logs")
